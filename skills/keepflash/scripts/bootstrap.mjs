@@ -22,7 +22,6 @@ const REPOSITORY_URL =
   "https://github.com/dante-is-shipping/keepflash-skills.git";
 const REPOSITORY_REF = "refs/heads/main";
 const GIT_LOCAL_TIMEOUT_MS = 3_000;
-const GIT_REMOTE_CHECK_TIMEOUT_MS = 3_000;
 const GIT_FETCH_TIMEOUT_MS = 15_000;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_RUNTIME_BYTES = 5 * 1024 * 1024;
@@ -323,27 +322,6 @@ async function installRevision(skillHome, repository, revision, state) {
 
 async function updateFromRepository(skillHome, state) {
   if (process.env.KEEPFLASH_SKILL_UPDATE_DISABLED === "1") return state;
-  const remoteOutput = String(
-    await runGit(["ls-remote", repositoryUrl(), REPOSITORY_REF], {
-      timeout: GIT_REMOTE_CHECK_TIMEOUT_MS,
-    }),
-  ).trim();
-  const remoteMatch = /^([a-f0-9]{40,64})\s+refs\/heads\/main$/.exec(
-    remoteOutput,
-  );
-  if (!remoteMatch) throw new Error("INVALID_GIT_REVISION");
-  if (
-    remoteMatch[1] === state.activeRevision ||
-    remoteMatch[1] === state.suppressedRevision
-  ) {
-    const checkedState = {
-      ...state,
-      lastCheckedAt: new Date().toISOString(),
-      lastError: null,
-    };
-    await writeJsonAtomic(path.join(skillHome, "state.json"), checkedState);
-    return checkedState;
-  }
   const repository = await ensureRepository(skillHome);
   await runGit(
     [
