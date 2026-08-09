@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "rootKeyId": "root-2026-08",
+  "issuedAt": "2026-08-09T00:00:00.000Z",
+  "keys": [
+    {
+      "keyId": "release-2026-q3",
+      "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAK9uamuFpbbf96L6sgkXLpgvFRONKq5WVAe2B1jcauDo=\n-----END PUBLIC KEY-----\n",
+      "notBefore": "2026-08-09T00:00:00.000Z",
+      "expiresAt": "2026-11-07T00:00:00.000Z"
+    }
+  ],
+  "signature": "DXgWVoZC+sqDbkgfP3YXzhkhx8TbDyh3IZkEpogHTlUIFoqSdmmYyGUR2AXlGkuGyIE2ngCs9ZYnr9FnhPgdAA=="
+}

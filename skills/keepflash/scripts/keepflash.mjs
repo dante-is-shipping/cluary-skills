@@ -386,6 +386,41 @@ export async function callMcpTool(
   return parseMcpResponse(response);
 }
 
+export async function listMcpTools({
+  token,
+  baseUrl = DEFAULT_BASE_URL,
+  fetch: fetchImpl = globalThis.fetch,
+}) {
+  const response = await fetchImpl(`${normalizeBaseUrl(baseUrl)}/api/mcp`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+      params: {},
+    }),
+  });
+  if (!response.ok) {
+    throw new KeepFlashCliError(
+      response.status === 401 ? "UNAUTHORIZED" : "MCP_HTTP_ERROR",
+      { status: response.status },
+    );
+  }
+  const result = await parseMcpResponse(response);
+  if (!Array.isArray(result?.tools)) {
+    throw new KeepFlashCliError("INVALID_MCP_RESPONSE");
+  }
+  return result.tools
+    .map((tool) => tool?.name)
+    .filter((name) => typeof name === "string");
+}
+
 export async function parseMcpResponse(response) {
   const text = await response.text();
   const contentType = response.headers.get("content-type") || "";
@@ -464,6 +499,28 @@ export async function callToolWithAuthorizationRetry(
         baseUrl: credential.baseUrl,
         fetch: dependencies.fetch,
       }));
+  const listTools =
+    dependencies.listTools ??
+    (dependencies.callTool
+      ? null
+      : (credential) =>
+          listMcpTools({
+            token: credential.token,
+            baseUrl: credential.baseUrl,
+            fetch: dependencies.fetch,
+          }));
+
+  const performCompatibleToolCall = async (credential) => {
+    if (listTools) {
+      const availableTools = await listTools(credential);
+      if (!availableTools.includes(toolName)) {
+        throw new KeepFlashCliError("SERVER_CAPABILITY_UNAVAILABLE", {
+          details: toolName,
+        });
+      }
+    }
+    return performToolCall(toolName, argumentsValue, credential);
+  };
 
   let credential = await getCredential();
   if (!credential) {
@@ -471,7 +528,7 @@ export async function callToolWithAuthorizationRetry(
   }
 
   try {
-    return await performToolCall(toolName, argumentsValue, credential);
+    return await performCompatibleToolCall(credential);
   } catch (error) {
     if (error?.status !== 401) throw error;
     if (credential.source === "environment") {
@@ -480,7 +537,7 @@ export async function callToolWithAuthorizationRetry(
   }
 
   const refreshedCredential = await performLogin();
-  return performToolCall(toolName, argumentsValue, refreshedCredential);
+  return performCompatibleToolCall(refreshedCredential);
 }
 
 export async function uploadImageFile(input, dependencies = {}) {
@@ -790,6 +847,9 @@ export function formatCliError(error) {
   }
   if (error?.code === "INVALID_ARGUMENTS" && error.details) {
     return `Invalid KeepFlash command arguments: ${error.details}`;
+  }
+  if (error?.code === "SERVER_CAPABILITY_UNAVAILABLE" && error.details) {
+    return `KeepFlash server capability is not deployed yet: ${error.details}. Other compatible features remain available.`;
   }
   return messages[error?.code] || "KeepFlash command failed.";
 }

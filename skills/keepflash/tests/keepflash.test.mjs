@@ -322,6 +322,28 @@ test("a file-token 401 authorizes once and retries the original tool", async () 
   assert.equal(toolCalls, 2);
 });
 
+test("tool calls fail clearly when the deployed server lacks the requested capability", async () => {
+  let toolCalled = false;
+  await assert.rejects(
+    () =>
+      callToolWithAuthorizationRetry("keepflash_create_image_note", {}, {
+        resolveCredential: async () => ({
+          token: FILE_TEST_TOKEN,
+          baseUrl: "https://keepflash.com",
+          source: "file",
+        }),
+        listTools: async () => ["keepflash_search_notes"],
+        callTool: async () => {
+          toolCalled = true;
+        },
+      }),
+    (error) =>
+      error?.code === "SERVER_CAPABILITY_UNAVAILABLE" &&
+      error?.details === "keepflash_create_image_note",
+  );
+  assert.equal(toolCalled, false);
+});
+
 test("an invalid environment token does not open a browser", async () => {
   let loginCalls = 0;
 
@@ -776,7 +798,7 @@ test("Skill instructions define safe activation, citations, and automatic author
     path.dirname(new URL(import.meta.url).pathname),
     "..",
   );
-  const skill = await readFile(path.join(skillRoot, "SKILL.md"), "utf8");
+  const skill = await readFile(path.join(skillRoot, "runtime", "SKILL.md"), "utf8");
   const setup = await readFile(
     path.join(skillRoot, "scripts", "setup.mjs"),
     "utf8",

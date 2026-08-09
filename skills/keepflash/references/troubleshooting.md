@@ -42,6 +42,18 @@ When a write conflict includes `requiresUserConfirmation: true`, never retry aut
 
 Do not print credentials or signed asset URLs while troubleshooting.
 
+For Skill update failures, run the installed bootstrap with `status --json`.
+`INVALID_MANIFEST_SIGNATURE`, `INVALID_KEYRING_SIGNATURE`, and integrity mismatch
+errors mean the remote code was rejected; keep using the compatible active
+runtime and never bypass verification. `LOCAL_RUNTIME_MODIFIED` means the active
+bundle no longer matches its signed hashes. Use `restore --json` only after the
+user agrees to back up those local changes and return to the official seed.
+
+Use `rollback --json` for a bad but correctly signed release. The previous
+verified version remains active until a higher release sequence is available.
+Use `approve-major <version> --json` only after the user explicitly accepts the
+major update, then run `check --json`.
+
 If the direct PUT reports `IMAGE_UPLOAD_FAILED`, repeat `upload-image` with the
 same idempotency key only when the file and purpose are unchanged. The client
 will obtain another short-lived upload URL without exposing it. If the file or
