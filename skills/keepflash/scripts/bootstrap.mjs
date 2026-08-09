@@ -21,7 +21,9 @@ const installedSkillRoot = path.resolve(path.dirname(bootstrapPath), "..");
 const REPOSITORY_URL =
   "https://github.com/dante-is-shipping/keepflash-skills.git";
 const REPOSITORY_REF = "refs/heads/main";
-const GIT_TIMEOUT_MS = 3_000;
+const GIT_LOCAL_TIMEOUT_MS = 3_000;
+const GIT_REMOTE_CHECK_TIMEOUT_MS = 3_000;
+const GIT_FETCH_TIMEOUT_MS = 15_000;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_RUNTIME_BYTES = 5 * 1024 * 1024;
 const UPDATE_LOCK_STALE_MS = 30_000;
@@ -123,7 +125,7 @@ async function runGit(args, options = {}) {
     encoding: options.binary ? null : "utf8",
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     maxBuffer: options.maxBuffer || MAX_RUNTIME_BYTES + 1024 * 1024,
-    timeout: GIT_TIMEOUT_MS,
+    timeout: options.timeout || GIT_LOCAL_TIMEOUT_MS,
     windowsHide: true,
   });
   return result.stdout;
@@ -321,17 +323,41 @@ async function installRevision(skillHome, repository, revision, state) {
 
 async function updateFromRepository(skillHome, state) {
   if (process.env.KEEPFLASH_SKILL_UPDATE_DISABLED === "1") return state;
+  const remoteOutput = String(
+    await runGit(["ls-remote", repositoryUrl(), REPOSITORY_REF], {
+      timeout: GIT_REMOTE_CHECK_TIMEOUT_MS,
+    }),
+  ).trim();
+  const remoteMatch = /^([a-f0-9]{40,64})\s+refs\/heads\/main$/.exec(
+    remoteOutput,
+  );
+  if (!remoteMatch) throw new Error("INVALID_GIT_REVISION");
+  if (
+    remoteMatch[1] === state.activeRevision ||
+    remoteMatch[1] === state.suppressedRevision
+  ) {
+    const checkedState = {
+      ...state,
+      lastCheckedAt: new Date().toISOString(),
+      lastError: null,
+    };
+    await writeJsonAtomic(path.join(skillHome, "state.json"), checkedState);
+    return checkedState;
+  }
   const repository = await ensureRepository(skillHome);
-  await runGit([
-    "-C",
-    repository,
-    "fetch",
-    "--force",
-    "--depth=1",
-    "--no-tags",
-    "origin",
-    `+${REPOSITORY_REF}:refs/remotes/origin/main`,
-  ]);
+  await runGit(
+    [
+      "-C",
+      repository,
+      "fetch",
+      "--force",
+      "--depth=1",
+      "--no-tags",
+      "origin",
+      `+${REPOSITORY_REF}:refs/remotes/origin/main`,
+    ],
+    { timeout: GIT_FETCH_TIMEOUT_MS },
+  );
   const revision = String(
     await runGit(["-C", repository, "rev-parse", "refs/remotes/origin/main"]),
   ).trim();
