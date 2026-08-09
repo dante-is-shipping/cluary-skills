@@ -1,8 +1,3 @@
----
-name: keepflash
-description: Search, read, cite, create, and safely update the user's private KeepFlash notes, image notes, bookmarks, PDFs, videos, web clips, excerpts, and saved knowledge. Use whenever the user asks to find, recall, summarize, compare, or cite “my notes” or KeepFlash, or asks to save, add, create, edit, or update a KeepFlash note, including creating a local image and saving it as an image note or inside a normal note. If KeepFlash is needed and no valid token exists, start browser authorization automatically and resume after approval. Also use for KeepFlash connection, status, logout, and troubleshooting. Do not use for generic web search.
----
-
 # KeepFlash
 
 Use this Skill to retrieve evidence from and write user-approved changes to the user's private KeepFlash library. Use the bundled client for authorization and the remote MCP protocol; never ask the user to copy a token into chat.
@@ -33,7 +28,7 @@ update --id <noteId> --base-revision <number> [--title <text>] --operations-json
 asset-url --id <assetId>
 ```
 
-Resolve references relative to this runtime `SKILL.md`. Read [references/tool-contract.md](references/tool-contract.md) before creating or updating notes, when choosing less common retrieval flags, or when interpreting structured results. Read [references/troubleshooting.md](references/troubleshooting.md) only when authorization, retrieval, writing, or capability negotiation fails.
+Resolve references relative to this runtime instruction file. Read [references/tool-contract.md](references/tool-contract.md) before creating or updating notes, when choosing less common retrieval flags, or when interpreting structured results. Read [references/troubleshooting.md](references/troubleshooting.md) only when authorization, retrieval, writing, or capability negotiation fails.
 
 ## Retrieval workflow
 

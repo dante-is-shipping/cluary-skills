@@ -798,7 +798,11 @@ test("Skill instructions define safe activation, citations, and automatic author
     path.dirname(new URL(import.meta.url).pathname),
     "..",
   );
-  const skill = await readFile(path.join(skillRoot, "runtime", "SKILL.md"), "utf8");
+  const entrySkill = await readFile(path.join(skillRoot, "SKILL.md"), "utf8");
+  const skill = await readFile(
+    path.join(skillRoot, "runtime", "instructions.md"),
+    "utf8",
+  );
   const setup = await readFile(
     path.join(skillRoot, "scripts", "setup.mjs"),
     "utf8",
@@ -807,9 +811,10 @@ test("Skill instructions define safe activation, citations, and automatic author
     await readFile(path.join(skillRoot, "evals", "evals.json"), "utf8"),
   );
 
-  assert.match(skill, /^name: keepflash$/m);
-  assert.match(skill, /Do not use for generic web search/i);
-  assert.match(skill, /browser authorization automatically/i);
+  assert.match(entrySkill, /^name: keepflash$/m);
+  assert.doesNotMatch(skill, /^name:/m);
+  assert.match(entrySkill, /Do not use for generic web search/i);
+  assert.match(skill, /automatically start browser authorization/i);
   assert.match(skill, /clickable.*link|\[.*title.*\]\(.*appUrl/i);
   assert.match(skill, /do not.*(?:show|expose).*noteId/i);
   assert.doesNotMatch(skill, /Source: Note title \(note id:/i);

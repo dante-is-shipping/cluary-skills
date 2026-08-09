@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -7,6 +7,19 @@ import test from "node:test";
 
 const skillRoot = path.resolve(import.meta.dirname, "..");
 const bootstrapPath = path.join(skillRoot, "scripts", "bootstrap.mjs");
+
+async function findSkillManifests(directory, root = directory) {
+  const manifests = [];
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const entryPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      manifests.push(...(await findSkillManifests(entryPath, root)));
+    } else if (entry.name === "SKILL.md") {
+      manifests.push(path.relative(root, entryPath));
+    }
+  }
+  return manifests;
+}
 
 async function run(command, args, options = {}) {
   const child = spawn(command, args, {
@@ -43,8 +56,8 @@ async function createFixtureRepository(directory, marker = "first") {
   await mkdir(path.join(runtimeRoot, "scripts"), { recursive: true });
   await mkdir(path.join(runtimeRoot, "references"), { recursive: true });
   await writeFile(
-    path.join(runtimeRoot, "runtime", "SKILL.md"),
-    `---\nname: keepflash\ndescription: ${marker}\n---\n`,
+    path.join(runtimeRoot, "runtime", "instructions.md"),
+    `# KeepFlash\n\n${marker}\n`,
   );
   await writeFile(
     path.join(runtimeRoot, "scripts", "keepflash.mjs"),
@@ -92,6 +105,11 @@ async function runBootstrap(
     },
   });
 }
+
+test("the installable package exposes exactly one discoverable Skill", async () => {
+  const manifests = await findSkillManifests(skillRoot);
+  assert.deepEqual(manifests, ["SKILL.md"]);
+});
 
 test("resolve installs the current GitHub revision before returning runtime paths", async () => {
   const directory = await mkdtemp(

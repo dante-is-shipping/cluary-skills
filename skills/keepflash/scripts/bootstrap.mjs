@@ -27,7 +27,7 @@ const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_RUNTIME_BYTES = 5 * 1024 * 1024;
 const UPDATE_LOCK_STALE_MS = 30_000;
 const seedFiles = [
-  ["runtime/SKILL.md", "SKILL.md", 0o600],
+  ["runtime/instructions.md", "SKILL.md", 0o600],
   ["scripts/keepflash.mjs", "scripts/keepflash.mjs", 0o700],
   ["scripts/setup.mjs", "scripts/setup.mjs", 0o700],
   ["references/tool-contract.md", "references/tool-contract.md", 0o600],
@@ -211,7 +211,9 @@ function runtimeTargetPath(repositoryPath) {
   if (!repositoryPath.startsWith(prefix)) return null;
   const relativePath = repositoryPath.slice(prefix.length);
   let targetPath;
-  if (relativePath.startsWith("runtime/")) {
+  if (relativePath === "runtime/instructions.md") {
+    targetPath = "SKILL.md";
+  } else if (relativePath.startsWith("runtime/")) {
     targetPath = relativePath.slice("runtime/".length);
   } else if (relativePath.startsWith("references/")) {
     targetPath = relativePath;

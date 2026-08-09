@@ -18,7 +18,7 @@ The installed Skill includes a small bootstrap that checks the canonical GitHub 
 skills/
 └── keepflash/
     ├── SKILL.md
-    ├── runtime/
+    ├── runtime/       # Non-discoverable offline runtime instructions
     ├── scripts/
     ├── tests/
     └── references/
