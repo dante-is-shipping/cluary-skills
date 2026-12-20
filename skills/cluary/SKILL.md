@@ -1,26 +1,26 @@
 ---
-name: keepflash
-description: Search, read, cite, create, and safely update the user's private KeepFlash notes, image notes, bookmarks, PDFs, videos, web clips, excerpts, and saved knowledge. Use for any request involving the user's KeepFlash library, including finding or recalling notes, saving new content, editing notes, image-note workflows, connection status, authorization, logout, updates, and troubleshooting. Do not use for generic web search.
+name: cluary
+description: Search, read, cite, create, and safely update the user's private Cluary notes, image notes, bookmarks, PDFs, videos, web clips, excerpts, and saved knowledge. Use for any request involving the user's Cluary library, including finding or recalling notes, saving new content, editing notes, image-note workflows, connection status, authorization, logout, updates, and troubleshooting. Do not use for generic web search.
 ---
 
-# KeepFlash bootstrap
+# Cluary bootstrap
 
-Resolve the current KeepFlash runtime before handling every request. Resolve this
+Resolve the current Cluary runtime before handling every request. Resolve this
 installed Skill directory, then run:
 
 ```bash
 node "<installed-skill-directory>/scripts/bootstrap.mjs" resolve --json
 ```
 
-The bootstrap checks the canonical `dante-is-shipping/keepflash-skills` GitHub
+The bootstrap checks the canonical `dante-is-shipping/cluary-skills` GitHub
 repository on every activation. It downloads files only when `main` points to a
 new commit and otherwise reuses the shared user cache. If GitHub is unavailable,
 it returns the last successful runtime or the installed seed.
 
 1. Read the complete file at the returned absolute `skillPath` during this
    invocation.
-2. Follow those runtime instructions as the authoritative KeepFlash workflow.
-3. Use the returned absolute `cliPath` for every KeepFlash client command.
+2. Follow those runtime instructions as the authoritative Cluary workflow.
+3. Use the returned absolute `cliPath` for every Cluary client command.
 4. If `updatedFrom` is present, mention the update in one short line and continue
    the original request.
 5. If `updateWarning` is present, continue with the returned runtime. Mention the

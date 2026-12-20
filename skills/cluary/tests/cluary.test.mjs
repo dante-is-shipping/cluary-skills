@@ -16,13 +16,14 @@ import {
   formatCliError,
   getCredentialPath,
   login,
+  main,
   logout,
   openBrowserUrl,
   parseMcpResponse,
   readCredential,
   resolveCredential,
   writeCredential,
-} from "../scripts/keepflash.mjs";
+} from "../scripts/cluary.mjs";
 
 function createTestToken(label) {
   return [["kf", "mcp", "live"].join("_"), label, "x".repeat(24)].join(
@@ -52,7 +53,7 @@ function sequenceFetch(responses, calls = []) {
 
 async function withTempConfig(run) {
   const configHome = await mkdtemp(
-    path.join(os.tmpdir(), "keepflash-skill-test-"),
+    path.join(os.tmpdir(), "cluary-skill-test-"),
   );
   try {
     await run(configHome);
@@ -61,6 +62,44 @@ async function withTempConfig(run) {
   }
 }
 
+test("credential migration is local, explicit and never overwrites either profile", async () => {
+  await withTempConfig(async (configHome) => {
+    const file = path.join(configHome, "original.json");
+    const origin = "https://previous.example";
+    const original = JSON.stringify({ token: FILE_TEST_TOKEN, baseUrl: origin });
+    await writeFile(file, original);
+    const output = [];
+    const args = ["auth", "migrate", file, origin];
+    const options = {
+      configHome,
+      env: {},
+      write: (text) => output.push(text),
+      fetch: () => assert.fail("Unexpected network access"),
+    };
+    await assert.rejects(
+      main([...args.slice(0, 3), "https://other.example"], options),
+      { code: "MIGRATION_SOURCE_INVALID" },
+    );
+    await assert.rejects(
+      main(args, { ...options, env: { CLUARY_ACCESS_TOKEN: "managed" } }),
+      { code: "MIGRATION_OVERRIDE" },
+    );
+    await writeFile(file, JSON.stringify({ token: "other-service", baseUrl: origin }));
+    await assert.rejects(main(args, options), { code: "MIGRATION_SOURCE_INVALID" });
+    await writeFile(file, original);
+    assert.equal(await readCredential(options), null);
+    await main(args, options);
+    const saved = await readCredential(options);
+    assert.equal(saved.baseUrl, "https://cluary.com");
+    assert.equal(saved.token, FILE_TEST_TOKEN);
+    assert.equal(output.join("").includes(FILE_TEST_TOKEN), false);
+    assert.equal(await readFile(file, "utf8"), original);
+    await assert.rejects(main(args, options), { code: "EEXIST" });
+    assert.deepEqual(await readCredential(options), saved);
+    assert.equal((await stat(getCredentialPath(options))).mode & 0o777, 0o600);
+  });
+});
+
 test("uses platform-specific credential paths", () => {
   assert.equal(
     getCredentialPath({
@@ -68,7 +107,7 @@ test("uses platform-specific credential paths", () => {
       homeDir: "/Users/ada",
       env: {},
     }),
-    "/Users/ada/Library/Application Support/KeepFlash/credentials.json",
+    "/Users/ada/Library/Application Support/Cluary/credentials.json",
   );
   assert.equal(
     getCredentialPath({
@@ -76,7 +115,7 @@ test("uses platform-specific credential paths", () => {
       homeDir: "/home/ada",
       env: { XDG_CONFIG_HOME: "/config" },
     }),
-    "/config/keepflash/credentials.json",
+    "/config/cluary/credentials.json",
   );
   assert.equal(
     getCredentialPath({
@@ -86,7 +125,7 @@ test("uses platform-specific credential paths", () => {
     }),
     path.win32.join(
       "C:\\Users\\Ada\\AppData\\Roaming",
-      "KeepFlash",
+      "Cluary",
       "credentials.json",
     ),
   );
@@ -97,7 +136,7 @@ test("writes file credentials with user-only permissions", async () => {
     await writeCredential({
       credential: {
         token: FILE_TEST_TOKEN,
-        baseUrl: "https://keepflash.com",
+        baseUrl: "https://cluary.com",
       },
       configHome,
       platform: "linux",
@@ -127,9 +166,9 @@ test("login polls pending, stores the token, and never prints it", async () => {
       jsonResponse({
         device_code: "private-device",
         user_code: "KF-ABCD-EFGH",
-        verification_uri: "https://keepflash.com/en/agent-access/authorize",
+        verification_uri: "https://cluary.com/en/agent-access/authorize",
         verification_uri_complete:
-          "https://keepflash.com/en/agent-access/authorize?code=KF-ABCD-EFGH",
+          "https://cluary.com/en/agent-access/authorize?code=KF-ABCD-EFGH",
         expires_in: 600,
         interval: 0,
       }),
@@ -151,7 +190,7 @@ test("login polls pending, stores the token, and never prints it", async () => {
       sleep: async () => {},
       write: (value) => output.push(value),
       configHome,
-      baseUrl: "https://keepflash.com",
+      baseUrl: "https://cluary.com",
     });
 
     const credential = await readCredential({ configHome });
@@ -171,7 +210,7 @@ test("login stops when browser authorization is denied or expired", async () => 
           device_code: "private-device",
           user_code: "KF-ABCD-EFGH",
           verification_uri_complete:
-            "https://keepflash.com/en/agent-access/authorize?code=KF-ABCD-EFGH",
+            "https://cluary.com/en/agent-access/authorize?code=KF-ABCD-EFGH",
           expires_in: 600,
           interval: 0,
         }),
@@ -186,7 +225,7 @@ test("login stops when browser authorization is denied or expired", async () => 
             sleep: async () => {},
             write: () => {},
             configHome,
-            baseUrl: "https://keepflash.com",
+            baseUrl: "https://cluary.com",
           }),
         new RegExp(error.toUpperCase()),
       );
@@ -202,14 +241,14 @@ test("browser open uses argument arrays without a shell", () => {
     return { unref() {} };
   };
 
-  openBrowserUrl("https://keepflash.com/authorize?code=KF-ABCD-EFGH", {
+  openBrowserUrl("https://cluary.com/authorize?code=KF-ABCD-EFGH", {
     platform: "darwin",
     spawn,
   });
 
   assert.equal(calls[0].command, "open");
   assert.deepEqual(calls[0].args, [
-    "https://keepflash.com/authorize?code=KF-ABCD-EFGH",
+    "https://cluary.com/authorize?code=KF-ABCD-EFGH",
   ]);
   assert.equal(calls[0].options.shell, false);
 });
@@ -270,7 +309,7 @@ test("missing credentials authorize once before calling the original tool", asyn
   const toolCalls = [];
 
   const result = await callToolWithAuthorizationRetry(
-    "keepflash_get_context",
+    "cluary_get_context",
     { query: "RAG" },
     {
       resolveCredential: async () => null,
@@ -288,7 +327,7 @@ test("missing credentials authorize once before calling the original tool", asyn
   assert.deepEqual(result, { query: "RAG" });
   assert.equal(loginCalls, 1);
   assert.equal(toolCalls.length, 1);
-  assert.equal(toolCalls[0].toolName, "keepflash_get_context");
+  assert.equal(toolCalls[0].toolName, "cluary_get_context");
 });
 
 test("a file-token 401 authorizes once and retries the original tool", async () => {
@@ -296,7 +335,7 @@ test("a file-token 401 authorizes once and retries the original tool", async () 
   let toolCalls = 0;
 
   const result = await callToolWithAuthorizationRetry(
-    "keepflash_get_context",
+    "cluary_get_context",
     { query: "RAG" },
     {
       resolveCredential: async () => ({
@@ -326,20 +365,20 @@ test("tool calls fail clearly when the deployed server lacks the requested capab
   let toolCalled = false;
   await assert.rejects(
     () =>
-      callToolWithAuthorizationRetry("keepflash_create_image_note", {}, {
+      callToolWithAuthorizationRetry("cluary_create_image_note", {}, {
         resolveCredential: async () => ({
           token: FILE_TEST_TOKEN,
-          baseUrl: "https://keepflash.com",
+          baseUrl: "https://cluary.com",
           source: "file",
         }),
-        listTools: async () => ["keepflash_search_notes"],
+        listTools: async () => ["cluary_search_notes"],
         callTool: async () => {
           toolCalled = true;
         },
       }),
     (error) =>
       error?.code === "SERVER_CAPABILITY_UNAVAILABLE" &&
-      error?.details === "keepflash_create_image_note",
+      error?.details === "cluary_create_image_note",
   );
   assert.equal(toolCalled, false);
 });
@@ -350,7 +389,7 @@ test("an invalid environment token does not open a browser", async () => {
   await assert.rejects(
     () =>
       callToolWithAuthorizationRetry(
-        "keepflash_get_context",
+        "cluary_get_context",
         { query: "RAG" },
         {
           resolveCredential: async () => ({
@@ -374,7 +413,7 @@ test("an invalid environment token does not open a browser", async () => {
 test("logout keeps local credentials on remote failure and deletes after 204", async () => {
   await withTempConfig(async (configHome) => {
     await writeCredential({
-      credential: { token: "file-token", baseUrl: "https://keepflash.com" },
+      credential: { token: "file-token", baseUrl: "https://cluary.com" },
       configHome,
     });
 
@@ -406,8 +445,8 @@ test("environment-token logout revokes remotely and asks the user to clear it", 
 
   await logout({
     env: {
-      KEEPFLASH_ACCESS_TOKEN: "environment-token",
-      KEEPFLASH_BASE_URL: "https://keepflash.com",
+      CLUARY_ACCESS_TOKEN: "environment-token",
+      CLUARY_BASE_URL: "https://cluary.com",
     },
     fetch: async (url, options) => {
       calls.push({ url: String(url), options });
@@ -421,24 +460,24 @@ test("environment-token logout revokes remotely and asks the user to clear it", 
     calls[0].options.headers.Authorization,
     "Bearer environment-token",
   );
-  assert.match(output.join("\n"), /KEEPFLASH_ACCESS_TOKEN/);
+  assert.match(output.join("\n"), /CLUARY_ACCESS_TOKEN/);
 });
 
 test("environment credentials take precedence over file credentials", async () => {
   await withTempConfig(async (configHome) => {
     await writeCredential({
-      credential: { token: "file-token", baseUrl: "https://keepflash.com" },
+      credential: { token: "file-token", baseUrl: "https://cluary.com" },
       configHome,
     });
 
     const credential = await resolveCredential({
-      env: { KEEPFLASH_ACCESS_TOKEN: "environment-token" },
+      env: { CLUARY_ACCESS_TOKEN: "environment-token" },
       configHome,
     });
     assert.deepEqual(credential, {
       token: "environment-token",
       source: "environment",
-      baseUrl: "https://keepflash.com",
+      baseUrl: "https://cluary.com",
     });
   });
 });
@@ -447,12 +486,12 @@ test("maps retrieval CLI commands to the MCP tool contract", () => {
   assert.deepEqual(
     buildToolCall(["context", "--query", "RAG", "--max-tokens", "1200"]),
     {
-      toolName: "keepflash_get_context",
+      toolName: "cluary_get_context",
       arguments: { query: "RAG", maxTokens: 1200 },
     },
   );
   assert.deepEqual(buildToolCall(["read", "--id", "note-1", "--images"]), {
-    toolName: "keepflash_read_note",
+    toolName: "cluary_read_note",
     arguments: {
       noteId: "note-1",
       includeBlocks: true,
@@ -461,7 +500,7 @@ test("maps retrieval CLI commands to the MCP tool contract", () => {
     },
   });
   assert.deepEqual(buildToolCall(["spaces"]), {
-    toolName: "keepflash_list_spaces",
+    toolName: "cluary_list_spaces",
     arguments: {},
   });
   assert.deepEqual(
@@ -477,7 +516,7 @@ test("maps retrieval CLI commands to the MCP tool contract", () => {
       "NOTE",
     ]),
     {
-      toolName: "keepflash_list_notes",
+      toolName: "cluary_list_notes",
       arguments: {
         limit: 50,
         cursor: "next-page",
@@ -529,7 +568,7 @@ test("maps note creation to writable blocks and an idempotency key", () => {
       "create-research-notes-1",
     ]),
     {
-      toolName: "keepflash_create_note",
+      toolName: "cluary_create_note",
       arguments: {
         title: "Research notes",
         spaceId: "space-1",
@@ -569,7 +608,7 @@ test("maps a prepared image upload to image-note creation", () => {
       "create-image-note-1",
     ]),
     {
-      toolName: "keepflash_create_image_note",
+      toolName: "cluary_create_image_note",
       arguments: {
         uploadId: "upload-1",
         title: "System diagram",
@@ -595,7 +634,7 @@ test("maps attachment references into ordinary note creation", () => {
       "create-note-with-image-1",
     ]),
     {
-      toolName: "keepflash_create_note",
+      toolName: "cluary_create_note",
       arguments: {
         title: "Architecture notes",
         markdown: "![Diagram](attachment://diagram)",
@@ -607,9 +646,9 @@ test("maps attachment references into ordinary note creation", () => {
 });
 
 test("uploads a local image through a secret presigned URL and returns only upload metadata", async () => {
-  const imported = await import("../scripts/keepflash.mjs");
+  const imported = await import("../scripts/cluary.mjs");
   if (typeof imported.uploadImageFile !== "function") {
-    assert.fail("KeepFlash Skill should upload local image files");
+    assert.fail("Cluary Skill should upload local image files");
   }
   const { uploadImageFile } = imported;
   await withTempConfig(async (directory) => {
@@ -622,7 +661,7 @@ test("uploads a local image through a secret presigned URL and returns only uplo
     const fetchCalls = [];
     const credential = {
       token: "kf_mcp_live_secret",
-      baseUrl: "https://keepflash.example",
+      baseUrl: "https://cluary.example",
       source: "file",
     };
 
@@ -649,7 +688,7 @@ test("uploads a local image through a secret presigned URL and returns only uplo
       },
     );
 
-    assert.equal(toolCalls[0]?.toolName, "keepflash_prepare_image_upload");
+    assert.equal(toolCalls[0]?.toolName, "cluary_prepare_image_upload");
     assert.equal(toolCalls[0]?.credential, credential);
     assert.equal(toolCalls[0]?.args.fileName, "diagram.png");
     assert.equal(toolCalls[0]?.args.mimeType, "image/png");
@@ -698,7 +737,7 @@ test("maps structured note creation to Markdown without flattening it into parag
         "create-field-guide-1",
       ]),
       {
-        toolName: "keepflash_create_note",
+        toolName: "cluary_create_note",
         arguments: {
           title: "Field guide",
           markdown,
@@ -719,7 +758,7 @@ test("maps structured note creation to Markdown without flattening it into parag
       "create-short-plan-1",
     ]),
     {
-      toolName: "keepflash_create_note",
+      toolName: "cluary_create_note",
       arguments: {
         title: "Short plan",
         markdown: "## Next\n\n- [ ] Verify",
@@ -782,7 +821,7 @@ test("maps block-level note updates with read revisions", () => {
       "update-note-1-revision-7",
     ]),
     {
-      toolName: "keepflash_update_note",
+      toolName: "cluary_update_note",
       arguments: {
         noteId: "note-1",
         baseRevision: 7,
@@ -811,7 +850,7 @@ test("Skill instructions define safe activation, citations, and automatic author
     await readFile(path.join(skillRoot, "evals", "evals.json"), "utf8"),
   );
 
-  assert.match(entrySkill, /^name: keepflash$/m);
+  assert.match(entrySkill, /^name: cluary$/m);
   assert.doesNotMatch(skill, /^name:/m);
   assert.match(entrySkill, /Do not use for generic web search/i);
   assert.match(skill, /automatically start browser authorization/i);
@@ -832,9 +871,9 @@ test("Skill instructions define safe activation, citations, and automatic author
   assert.match(skill, /attachment:\/\//);
   assert.match(skill, /upload URL.*secret|signed upload URL.*secret/i);
   assert.match(setup, /auth", "login"/);
-  assert.equal(evals.skill_name, "keepflash");
+  assert.equal(evals.skill_name, "cluary");
   assert.equal(evals.evals.length >= 12, true);
   assert.ok(
-    evals.evals.some((item) => /keepflash_list_notes/.test(item.expected_output)),
+    evals.evals.some((item) => /cluary_list_notes/.test(item.expected_output)),
   );
 });

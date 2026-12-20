@@ -49,18 +49,18 @@ async function createFixtureRepository(directory, marker = "first") {
   const repository = path.join(directory, "remote");
   await mkdir(repository, { recursive: true });
   await git(repository, "init", "--initial-branch=main");
-  await git(repository, "config", "user.name", "KeepFlash Test");
-  await git(repository, "config", "user.email", "keepflash-test@example.com");
-  const runtimeRoot = path.join(repository, "skills", "keepflash");
+  await git(repository, "config", "user.name", "Cluary Test");
+  await git(repository, "config", "user.email", "cluary-test@example.com");
+  const runtimeRoot = path.join(repository, "skills", "cluary");
   await mkdir(path.join(runtimeRoot, "runtime"), { recursive: true });
   await mkdir(path.join(runtimeRoot, "scripts"), { recursive: true });
   await mkdir(path.join(runtimeRoot, "references"), { recursive: true });
   await writeFile(
     path.join(runtimeRoot, "runtime", "instructions.md"),
-    `# KeepFlash\n\n${marker}\n`,
+    `# Cluary\n\n${marker}\n`,
   );
   await writeFile(
-    path.join(runtimeRoot, "scripts", "keepflash.mjs"),
+    path.join(runtimeRoot, "scripts", "cluary.mjs"),
     `console.log(${JSON.stringify(marker)});\n`,
   );
   await writeFile(
@@ -82,7 +82,7 @@ async function createFixtureRepository(directory, marker = "first") {
 
 async function commitFixtureRevision(repository, marker) {
   await writeFile(
-    path.join(repository, "skills", "keepflash", "scripts", "keepflash.mjs"),
+    path.join(repository, "skills", "cluary", "scripts", "cluary.mjs"),
     `console.log(${JSON.stringify(marker)});\n`,
   );
   await git(repository, "add", ".");
@@ -98,10 +98,10 @@ async function runBootstrap(
     cwd: skillRoot,
     env: {
       ...process.env,
-      KEEPFLASH_SKILL_HOME: skillHome,
-      KEEPFLASH_SKILL_UPDATE_DISABLED: updateDisabled ? "1" : "0",
-      KEEPFLASH_SKILL_ALLOW_TEST_REPOSITORY: "1",
-      KEEPFLASH_SKILL_REPOSITORY_URL: repository,
+      CLUARY_SKILL_HOME: skillHome,
+      CLUARY_SKILL_UPDATE_DISABLED: updateDisabled ? "1" : "0",
+      CLUARY_SKILL_ALLOW_TEST_REPOSITORY: "1",
+      CLUARY_SKILL_REPOSITORY_URL: repository,
     },
   });
 }
@@ -113,7 +113,7 @@ test("the installable package exposes exactly one discoverable Skill", async () 
 
 test("resolve installs the current GitHub revision before returning runtime paths", async () => {
   const directory = await mkdtemp(
-    path.join(os.tmpdir(), "keepflash-git-update-"),
+    path.join(os.tmpdir(), "cluary-git-update-"),
   );
   try {
     const { repository, revision } = await createFixtureRepository(directory);
@@ -135,7 +135,7 @@ test("resolve installs the current GitHub revision before returning runtime path
 
 test("rollback restores the previous revision until GitHub advances", async () => {
   const directory = await mkdtemp(
-    path.join(os.tmpdir(), "keepflash-git-update-"),
+    path.join(os.tmpdir(), "cluary-git-update-"),
   );
   try {
     const { repository, revision: firstRevision } =
@@ -180,7 +180,7 @@ test("rollback restores the previous revision until GitHub advances", async () =
 
 test("status reports the shared Git revision state", async () => {
   const directory = await mkdtemp(
-    path.join(os.tmpdir(), "keepflash-git-update-"),
+    path.join(os.tmpdir(), "cluary-git-update-"),
   );
   try {
     const skillHome = path.join(directory, "home");
@@ -211,7 +211,7 @@ test("status reports the shared Git revision state", async () => {
 
 test("Git failure keeps the compatible runtime without leaking command details", async () => {
   const directory = await mkdtemp(
-    path.join(os.tmpdir(), "keepflash-git-update-"),
+    path.join(os.tmpdir(), "cluary-git-update-"),
   );
   try {
     const result = await runBootstrap(["resolve", "--json"], {
@@ -231,7 +231,7 @@ test("Git failure keeps the compatible runtime without leaking command details",
 
 test("unsafe cross-platform runtime paths are rejected before activation", async () => {
   const directory = await mkdtemp(
-    path.join(os.tmpdir(), "keepflash-git-update-"),
+    path.join(os.tmpdir(), "cluary-git-update-"),
   );
   try {
     const { repository } = await createFixtureRepository(directory);
@@ -239,7 +239,7 @@ test("unsafe cross-platform runtime paths are rejected before activation", async
       path.join(
         repository,
         "skills",
-        "keepflash",
+        "cluary",
         "runtime",
         "invalid:name.md",
       ),

@@ -1,16 +1,16 @@
-# KeepFlash troubleshooting
+# Cluary troubleshooting
 
 ## Browser did not open
 
-Use the verification URL and short `KF-XXXX-XXXX` code printed by the client. The request expires after ten minutes.
+Use the verification URL and short authorization code printed by the client. The request expires after ten minutes.
 
 ## Authorization was denied or expired
 
-Run the original KeepFlash request again to create a new authorization. The client does not reuse terminal device codes.
+Run the original Cluary request again to create a new authorization. The client does not reuse terminal device codes.
 
 ## `INVALID_ENV_TOKEN`
 
-`KEEPFLASH_ACCESS_TOKEN` is set but the server rejected it. Remove or replace that environment value, then retry. The Skill intentionally does not open a browser or overwrite a managed environment credential.
+`CLUARY_ACCESS_TOKEN` is set but the server rejected it. Remove or replace that environment value, then retry. The Skill intentionally does not open a browser or overwrite a managed environment credential.
 
 ## A saved credential was revoked
 
@@ -22,7 +22,7 @@ Remote revocation could not be confirmed. The local credential remains on disk s
 
 ## MCP errors
 
-The client prints sanitized server error details for MCP tool and protocol errors, including input validation messages. It redacts KeepFlash access-token shaped values and limits the displayed detail length.
+The client prints sanitized server error details for MCP tool and protocol errors, including input validation messages. It redacts Cluary access-token shaped values and limits the displayed detail length.
 
 - `UNAUTHORIZED`: authorize again, subject to the environment-token rule above.
 - `RATE_LIMITED`: wait before retrying.

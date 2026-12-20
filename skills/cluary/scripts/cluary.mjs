@@ -4,6 +4,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import crypto from "node:crypto";
 import {
   chmod,
+  lstat,
   mkdir,
   readFile,
   rm,
@@ -14,13 +15,13 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const DEFAULT_BASE_URL = "https://keepflash.com";
+const DEFAULT_BASE_URL = "https://cluary.com";
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 
-class KeepFlashCliError extends Error {
+class CluaryCliError extends Error {
   constructor(code, options = {}) {
     super(code, options);
-    this.name = "KeepFlashCliError";
+    this.name = "CluaryCliError";
     this.code = code;
     if (options.status) this.status = options.status;
     if (options.details) this.details = options.details;
@@ -42,7 +43,7 @@ export function getCredentialPath({
   if (platform === "win32") {
     const appData =
       env.APPDATA || path.win32.join(homeDir, "AppData", "Roaming");
-    return path.win32.join(appData, "KeepFlash", "credentials.json");
+    return path.win32.join(appData, "Cluary", "credentials.json");
   }
 
   if (platform === "darwin") {
@@ -50,14 +51,14 @@ export function getCredentialPath({
       homeDir,
       "Library",
       "Application Support",
-      "KeepFlash",
+      "Cluary",
       "credentials.json",
     );
   }
 
   return path.join(
     env.XDG_CONFIG_HOME || path.join(homeDir, ".config"),
-    "keepflash",
+    "cluary",
     "credentials.json",
   );
 }
@@ -93,7 +94,7 @@ export async function writeCredential({
   ...options
 }) {
   if (!credential?.token?.trim()) {
-    throw new KeepFlashCliError("INVALID_CREDENTIAL");
+    throw new CluaryCliError("INVALID_CREDENTIAL");
   }
 
   const credentialPath = getCredentialPath(options);
@@ -112,12 +113,53 @@ export async function writeCredential({
   if (options.platform !== "win32" && process.platform !== "win32") {
     await chmod(directory, 0o700);
   }
-  await writeFile(credentialPath, body, { encoding: "utf8", mode: 0o600 });
+  await writeFile(credentialPath, body, {
+    encoding: "utf8",
+    mode: 0o600,
+    flag: options.exclusive ? "wx" : "w",
+  });
   if (options.platform !== "win32" && process.platform !== "win32") {
     await chmod(credentialPath, 0o600);
   }
 
   return credentialPath;
+}
+
+// A domain change must be deliberate. Never inspect unrelated profiles or
+// forward a saved token through an HTTP redirect.
+async function migrateCredential(file, previousOrigin, options) {
+  const env = options.env ?? process.env;
+  if (env.CLUARY_ACCESS_TOKEN?.trim() || env.CLUARY_BASE_URL?.trim()) {
+    throw new CluaryCliError("MIGRATION_OVERRIDE");
+  }
+  let source;
+  try {
+    const origin = new URL(previousOrigin);
+    if (
+      origin.protocol !== "https:" ||
+      origin.origin !== previousOrigin ||
+      !path.isAbsolute(file)
+    ) throw new Error();
+    const info = await lstat(file);
+    if (!info.isFile() || info.size > 16_384) throw new Error();
+    source = JSON.parse(await readFile(file, "utf8"));
+    if (
+      source?.baseUrl !== previousOrigin ||
+      typeof source.token !== "string" ||
+      !/^kf_mcp_live_[A-Za-z0-9_-]+$/.test(source.token)
+    ) throw new Error();
+  } catch {
+    throw new CluaryCliError("MIGRATION_SOURCE_INVALID");
+  }
+  await writeCredential({
+    ...credentialOptions(options),
+    exclusive: true,
+    credential: {
+      token: source.token,
+      baseUrl: DEFAULT_BASE_URL,
+      createdAt: typeof source.createdAt === "string" ? source.createdAt : undefined,
+    },
+  });
 }
 
 export async function deleteCredential(options = {}) {
@@ -126,14 +168,14 @@ export async function deleteCredential(options = {}) {
 
 export async function resolveCredential(options = {}) {
   const env = options.env ?? process.env;
-  const envToken = env.KEEPFLASH_ACCESS_TOKEN?.trim();
+  const envToken = env.CLUARY_ACCESS_TOKEN?.trim();
 
   if (envToken) {
     return {
       token: envToken,
       source: "environment",
       baseUrl: normalizeBaseUrl(
-        env.KEEPFLASH_BASE_URL || options.baseUrl,
+        env.CLUARY_BASE_URL || options.baseUrl,
       ),
     };
   }
@@ -145,7 +187,7 @@ export async function resolveCredential(options = {}) {
     ...fileCredential,
     source: "file",
     baseUrl: normalizeBaseUrl(
-      options.baseUrl || fileCredential.baseUrl || env.KEEPFLASH_BASE_URL,
+      options.baseUrl || fileCredential.baseUrl || env.CLUARY_BASE_URL,
     ),
   };
 }
@@ -159,7 +201,7 @@ export function openBrowserUrl(
 ) {
   const parsed = new URL(url);
   if (!["http:", "https:"].includes(parsed.protocol)) {
-    throw new KeepFlashCliError("INVALID_AUTHORIZATION_URL");
+    throw new CluaryCliError("INVALID_AUTHORIZATION_URL");
   }
 
   let command;
@@ -199,7 +241,7 @@ export async function login(options = {}) {
         spawn: options.spawn,
       }));
   const baseUrl = normalizeBaseUrl(
-    options.baseUrl || env.KEEPFLASH_BASE_URL,
+    options.baseUrl || env.CLUARY_BASE_URL,
   );
 
   const started = await fetchImpl(
@@ -211,7 +253,7 @@ export async function login(options = {}) {
         Accept: "application/json",
       },
       body: JSON.stringify({
-        client_name: options.clientName || "KeepFlash Skill",
+        client_name: options.clientName || "Cluary Skill",
       }),
     },
   );
@@ -222,7 +264,7 @@ export async function login(options = {}) {
     typeof authorization.device_code !== "string" ||
     typeof authorization.user_code !== "string"
   ) {
-    throw new KeepFlashCliError("DEVICE_AUTH_START_FAILED", {
+    throw new CluaryCliError("DEVICE_AUTH_START_FAILED", {
       status: started.status,
     });
   }
@@ -231,10 +273,10 @@ export async function login(options = {}) {
     authorization.verification_uri_complete ||
     authorization.verification_uri;
   if (typeof verificationUrl !== "string") {
-    throw new KeepFlashCliError("DEVICE_AUTH_START_FAILED");
+    throw new CluaryCliError("DEVICE_AUTH_START_FAILED");
   }
 
-  write(`Open this URL to authorize KeepFlash: ${verificationUrl}`);
+  write(`Open this URL to authorize Cluary: ${verificationUrl}`);
   write(`Authorization code: ${authorization.user_code}`);
 
   try {
@@ -276,7 +318,7 @@ export async function login(options = {}) {
         createdAt: new Date().toISOString(),
       };
       await writeCredential({ credential, ...credentialOptions(options) });
-      write("KeepFlash connected. Returning to the original request.");
+      write("Cluary connected. Returning to the original request.");
       return { ...credential, source: "file" };
     }
 
@@ -288,21 +330,21 @@ export async function login(options = {}) {
       continue;
     }
     if (payload.error === "access_denied") {
-      throw new KeepFlashCliError("ACCESS_DENIED");
+      throw new CluaryCliError("ACCESS_DENIED");
     }
     if (payload.error === "expired_token") {
-      throw new KeepFlashCliError("EXPIRED_TOKEN");
+      throw new CluaryCliError("EXPIRED_TOKEN");
     }
     if (payload.error === "invalid_grant") {
-      throw new KeepFlashCliError("INVALID_GRANT");
+      throw new CluaryCliError("INVALID_GRANT");
     }
 
-    throw new KeepFlashCliError("DEVICE_AUTH_POLL_FAILED", {
+    throw new CluaryCliError("DEVICE_AUTH_POLL_FAILED", {
       status: polled.status,
     });
   }
 
-  throw new KeepFlashCliError("EXPIRED_TOKEN");
+  throw new CluaryCliError("EXPIRED_TOKEN");
 }
 
 export async function logout(options = {}) {
@@ -311,7 +353,7 @@ export async function logout(options = {}) {
   const credential = await resolveCredential(options);
 
   if (!credential) {
-    write("KeepFlash is already logged out.");
+    write("Cluary is already logged out.");
     return { loggedOut: true, source: null };
   }
 
@@ -328,20 +370,20 @@ export async function logout(options = {}) {
     );
 
     if (response.status !== 204) {
-      throw new KeepFlashCliError("REMOTE_LOGOUT_FAILED", {
+      throw new CluaryCliError("REMOTE_LOGOUT_FAILED", {
         status: response.status,
       });
     }
   } catch (error) {
-    throw new KeepFlashCliError("LOGOUT_INCOMPLETE", { cause: error });
+    throw new CluaryCliError("LOGOUT_INCOMPLETE", { cause: error });
   }
 
   if (credential.source === "file") {
     await deleteCredential(credentialOptions(options));
-    write("KeepFlash access was revoked and the local credential was removed.");
+    write("Cluary access was revoked and the local credential was removed.");
   } else {
     write(
-      "KeepFlash access was revoked. Remove KEEPFLASH_ACCESS_TOKEN from the parent environment.",
+      "Cluary access was revoked. Remove CLUARY_ACCESS_TOKEN from the parent environment.",
     );
   }
 
@@ -377,7 +419,7 @@ export async function callMcpTool(
   });
 
   if (!response.ok) {
-    throw new KeepFlashCliError(
+    throw new CluaryCliError(
       response.status === 401 ? "UNAUTHORIZED" : "MCP_HTTP_ERROR",
       { status: response.status },
     );
@@ -407,14 +449,14 @@ export async function listMcpTools({
     }),
   });
   if (!response.ok) {
-    throw new KeepFlashCliError(
+    throw new CluaryCliError(
       response.status === 401 ? "UNAUTHORIZED" : "MCP_HTTP_ERROR",
       { status: response.status },
     );
   }
   const result = await parseMcpResponse(response);
   if (!Array.isArray(result?.tools)) {
-    throw new KeepFlashCliError("INVALID_MCP_RESPONSE");
+    throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
   return result.tools
     .map((tool) => tool?.name)
@@ -442,23 +484,23 @@ export async function parseMcpResponse(response) {
   }
 
   if (!envelope || typeof envelope !== "object") {
-    throw new KeepFlashCliError("INVALID_MCP_RESPONSE");
+    throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
   if (envelope.error) {
-    throw new KeepFlashCliError("MCP_PROTOCOL_ERROR", {
+    throw new CluaryCliError("MCP_PROTOCOL_ERROR", {
       details: sanitizeMcpErrorDetails(envelope.error.message),
     });
   }
 
   const result = envelope.result;
   if (!result || typeof result !== "object") {
-    throw new KeepFlashCliError("INVALID_MCP_RESPONSE");
+    throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
   if (result.isError === true) {
     const text = result.content?.find(
       (item) => item?.type === "text" && typeof item.text === "string",
     )?.text;
-    throw new KeepFlashCliError("MCP_TOOL_ERROR", {
+    throw new CluaryCliError("MCP_TOOL_ERROR", {
       details: sanitizeMcpErrorDetails(text),
     });
   }
@@ -514,7 +556,7 @@ export async function callToolWithAuthorizationRetry(
     if (listTools) {
       const availableTools = await listTools(credential);
       if (!availableTools.includes(toolName)) {
-        throw new KeepFlashCliError("SERVER_CAPABILITY_UNAVAILABLE", {
+        throw new CluaryCliError("SERVER_CAPABILITY_UNAVAILABLE", {
           details: toolName,
         });
       }
@@ -532,7 +574,7 @@ export async function callToolWithAuthorizationRetry(
   } catch (error) {
     if (error?.status !== 401) throw error;
     if (credential.source === "environment") {
-      throw new KeepFlashCliError("INVALID_ENV_TOKEN", { cause: error });
+      throw new CluaryCliError("INVALID_ENV_TOKEN", { cause: error });
     }
   }
 
@@ -552,21 +594,21 @@ export async function uploadImageFile(input, dependencies = {}) {
   try {
     bytes = await readFile(filePath);
   } catch (error) {
-    throw new KeepFlashCliError("INVALID_ARGUMENTS", {
+    throw new CluaryCliError("INVALID_ARGUMENTS", {
       details: `Unable to read image file: ${error?.code ?? "unknown error"}.`,
     });
   }
 
   const maximumBytes = 5 * 1024 * 1024;
   if (bytes.length === 0 || bytes.length > maximumBytes) {
-    throw new KeepFlashCliError("INVALID_ARGUMENTS", {
+    throw new CluaryCliError("INVALID_ARGUMENTS", {
       details: "Image files must be between 1 byte and 5 MB.",
     });
   }
 
   const mimeType = detectImageMimeType(bytes);
   if (!mimeType) {
-    throw new KeepFlashCliError("INVALID_ARGUMENTS", {
+    throw new CluaryCliError("INVALID_ARGUMENTS", {
       details: "Image must be JPEG, PNG, WebP, GIF, or AVIF.",
     });
   }
@@ -574,7 +616,7 @@ export async function uploadImageFile(input, dependencies = {}) {
   const fileName = path.basename(filePath);
   const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
   const prepared = await callToolWithAuthorizationRetry(
-    "keepflash_prepare_image_upload",
+    "cluary_prepare_image_upload",
     {
       purpose,
       fileName,
@@ -590,17 +632,17 @@ export async function uploadImageFile(input, dependencies = {}) {
     typeof prepared?.uploadId !== "string" ||
     typeof prepared?.uploadUrl !== "string"
   ) {
-    throw new KeepFlashCliError("INVALID_MCP_RESPONSE");
+    throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
 
   let uploadUrl;
   try {
     uploadUrl = new URL(prepared.uploadUrl);
   } catch {
-    throw new KeepFlashCliError("INVALID_MCP_RESPONSE");
+    throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
   if (!["http:", "https:"].includes(uploadUrl.protocol)) {
-    throw new KeepFlashCliError("INVALID_MCP_RESPONSE");
+    throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
 
   const fetchImpl = dependencies.fetch ?? globalThis.fetch;
@@ -610,7 +652,7 @@ export async function uploadImageFile(input, dependencies = {}) {
     body: bytes,
   });
   if (!uploaded.ok) {
-    throw new KeepFlashCliError("IMAGE_UPLOAD_FAILED", {
+    throw new CluaryCliError("IMAGE_UPLOAD_FAILED", {
       status: uploaded.status,
     });
   }
@@ -631,7 +673,7 @@ export function buildToolCall(argv) {
 
   if (command === "context") {
     return {
-      toolName: "keepflash_get_context",
+      toolName: "cluary_get_context",
       arguments: compactObject({
         query: requiredTextFlag(flags, "query"),
         maxTokens: integerFlag(flags, "max-tokens"),
@@ -643,7 +685,7 @@ export function buildToolCall(argv) {
 
   if (command === "search") {
     return {
-      toolName: "keepflash_search_notes",
+      toolName: "cluary_search_notes",
       arguments: compactObject({
         query: requiredTextFlag(flags, "query"),
         mode: stringFlag(flags, "mode"),
@@ -657,7 +699,7 @@ export function buildToolCall(argv) {
 
   if (command === "list") {
     return {
-      toolName: "keepflash_list_notes",
+      toolName: "cluary_list_notes",
       arguments: compactObject({
         limit: integerFlag(flags, "limit", { max: 50 }),
         cursor: stringFlag(flags, "cursor"),
@@ -669,7 +711,7 @@ export function buildToolCall(argv) {
 
   if (command === "read") {
     return {
-      toolName: "keepflash_read_note",
+      toolName: "cluary_read_note",
       arguments: compactObject({
         noteId: requiredFlag(flags, "id"),
         maxTokens: integerFlag(flags, "max-tokens"),
@@ -689,7 +731,7 @@ export function buildToolCall(argv) {
       (value) => value !== undefined,
     ).length;
     if (contentInputCount > 1) {
-      throw new KeepFlashCliError("INVALID_ARGUMENTS", {
+      throw new CluaryCliError("INVALID_ARGUMENTS", {
         details:
           "Use only one of --body, --markdown, --markdown-file, or --blocks-json.",
       });
@@ -709,7 +751,7 @@ export function buildToolCall(argv) {
             : undefined;
 
     return {
-      toolName: "keepflash_create_note",
+      toolName: "cluary_create_note",
       arguments: compactObject({
         title: stringFlag(flags, "title"),
         spaceId: stringFlag(flags, "space"),
@@ -723,7 +765,7 @@ export function buildToolCall(argv) {
 
   if (command === "create-image-note") {
     return {
-      toolName: "keepflash_create_image_note",
+      toolName: "cluary_create_image_note",
       arguments: compactObject({
         uploadId: requiredFlag(flags, "upload-id"),
         title: stringFlag(flags, "title"),
@@ -737,7 +779,7 @@ export function buildToolCall(argv) {
 
   if (command === "update") {
     return {
-      toolName: "keepflash_update_note",
+      toolName: "cluary_update_note",
       arguments: compactObject({
         noteId: requiredFlag(flags, "id"),
         baseRevision: requiredIntegerFlag(flags, "base-revision"),
@@ -751,21 +793,21 @@ export function buildToolCall(argv) {
   if (command === "spaces") {
     assertNoFlags(flags);
     return {
-      toolName: "keepflash_list_spaces",
+      toolName: "cluary_list_spaces",
       arguments: {},
     };
   }
 
   if (command === "asset-url") {
     return {
-      toolName: "keepflash_get_asset_access_url",
+      toolName: "cluary_get_asset_access_url",
       arguments: {
         assetId: requiredFlag(flags, "id"),
       },
     };
   }
 
-  throw new KeepFlashCliError("UNKNOWN_COMMAND");
+  throw new CluaryCliError("UNKNOWN_COMMAND");
 }
 
 export async function main(argv, dependencies = {}) {
@@ -779,6 +821,12 @@ export async function main(argv, dependencies = {}) {
     return;
   }
 
+  if (command === "auth" && subcommand === "migrate") {
+    if (argv.length !== 4) throw new CluaryCliError("MIGRATION_SOURCE_INVALID");
+    await migrateCredential(argv[2], argv[3], dependencies);
+    write(`Copied the credential locally for ${DEFAULT_BASE_URL}. No connection was attempted.`);
+    return;
+  }
   if (command === "auth" && subcommand === "login") {
     await login({ ...dependencies, write });
     return;
@@ -829,29 +877,32 @@ export async function main(argv, dependencies = {}) {
 
 export function formatCliError(error) {
   const messages = {
-    ACCESS_DENIED: "KeepFlash authorization was denied.",
-    EXPIRED_TOKEN: "KeepFlash authorization expired. Run the request again.",
-    INVALID_GRANT: "This KeepFlash authorization request is no longer valid.",
+    EEXIST: "An existing Cluary credential was left unchanged.",
+    MIGRATION_OVERRIDE: "Unset CLUARY_ACCESS_TOKEN and CLUARY_BASE_URL before migrating.",
+    MIGRATION_SOURCE_INVALID: "Check the previous credential file and its HTTPS origin, or use auth login.",
+    ACCESS_DENIED: "Cluary authorization was denied.",
+    EXPIRED_TOKEN: "Cluary authorization expired. Run the request again.",
+    INVALID_GRANT: "This Cluary authorization request is no longer valid.",
     INVALID_ENV_TOKEN:
-      "KEEPFLASH_ACCESS_TOKEN is invalid. Remove or replace it; browser authorization is disabled while it is set.",
+      "CLUARY_ACCESS_TOKEN is invalid. Remove or replace it; browser authorization is disabled while it is set.",
     LOGOUT_INCOMPLETE:
       "LOGOUT_INCOMPLETE: remote revocation failed, so the local credential was kept.",
-    UNKNOWN_COMMAND: "Unknown KeepFlash command. Run with --help.",
+    UNKNOWN_COMMAND: "Unknown Cluary command. Run with --help.",
   };
   if (
     (error?.code === "MCP_TOOL_ERROR" ||
       error?.code === "MCP_PROTOCOL_ERROR") &&
     error.details
   ) {
-    return `KeepFlash command failed: ${error.details}`;
+    return `Cluary command failed: ${error.details}`;
   }
   if (error?.code === "INVALID_ARGUMENTS" && error.details) {
-    return `Invalid KeepFlash command arguments: ${error.details}`;
+    return `Invalid Cluary command arguments: ${error.details}`;
   }
   if (error?.code === "SERVER_CAPABILITY_UNAVAILABLE" && error.details) {
-    return `KeepFlash server capability is not deployed yet: ${error.details}. Other compatible features remain available.`;
+    return `Cluary server capability is not deployed yet: ${error.details}. Other compatible features remain available.`;
   }
-  return messages[error?.code] || "KeepFlash command failed.";
+  return messages[error?.code] || "Cluary command failed.";
 }
 
 function credentialOptions(options) {
@@ -870,7 +921,7 @@ function normalizeBaseUrl(value) {
       : DEFAULT_BASE_URL;
   const parsed = new URL(raw);
   if (!["http:", "https:"].includes(parsed.protocol)) {
-    throw new KeepFlashCliError("INVALID_BASE_URL");
+    throw new CluaryCliError("INVALID_BASE_URL");
   }
   return parsed.toString().replace(/\/+$/, "");
 }
@@ -897,7 +948,7 @@ function nonNegativeNumber(value, fallback) {
 
 function requiredInputText(value, name) {
   if (typeof value !== "string" || !value.trim()) {
-    throw new KeepFlashCliError("INVALID_ARGUMENTS", {
+    throw new CluaryCliError("INVALID_ARGUMENTS", {
       details: `${name} is required.`,
     });
   }
@@ -907,7 +958,7 @@ function requiredInputText(value, name) {
 function normalizeUploadPurpose(value) {
   const normalized = requiredInputText(value, "purpose").replaceAll("-", "_");
   if (!["image_note", "note_block"].includes(normalized)) {
-    throw new KeepFlashCliError("INVALID_ARGUMENTS", {
+    throw new CluaryCliError("INVALID_ARGUMENTS", {
       details: "--purpose must be image-note or note-block.",
     });
   }
@@ -951,11 +1002,11 @@ function detectImageMimeType(bytes) {
 function normalizeUploadHeaders(value, mimeType) {
   if (value === undefined) return { "Content-Type": mimeType };
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new KeepFlashCliError("INVALID_MCP_RESPONSE");
+    throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
   const entries = Object.entries(value);
   if (entries.some(([, item]) => typeof item !== "string")) {
-    throw new KeepFlashCliError("INVALID_MCP_RESPONSE");
+    throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
   return Object.fromEntries(entries);
 }
@@ -970,7 +1021,7 @@ function parseFlags(args) {
   for (let index = 0; index < args.length; index += 1) {
     const part = args[index];
     if (!part?.startsWith("--")) {
-      throw new KeepFlashCliError("INVALID_ARGUMENTS");
+      throw new CluaryCliError("INVALID_ARGUMENTS");
     }
 
     const name = part.slice(2);
@@ -981,7 +1032,7 @@ function parseFlags(args) {
 
     const value = args[index + 1];
     if (!value || value.startsWith("--")) {
-      throw new KeepFlashCliError("INVALID_ARGUMENTS");
+      throw new CluaryCliError("INVALID_ARGUMENTS");
     }
     index += 1;
     const current = flags.get(name);
@@ -994,21 +1045,21 @@ function parseFlags(args) {
 function stringFlag(flags, name) {
   const value = flags.get(name);
   if (Array.isArray(value)) {
-    throw new KeepFlashCliError("INVALID_ARGUMENTS");
+    throw new CluaryCliError("INVALID_ARGUMENTS");
   }
   return typeof value === "string" ? value : undefined;
 }
 
 function requiredFlag(flags, name) {
   const value = stringFlag(flags, name);
-  if (!value) throw new KeepFlashCliError("MISSING_REQUIRED_ARGUMENT");
+  if (!value) throw new CluaryCliError("MISSING_REQUIRED_ARGUMENT");
   return value;
 }
 
 function requiredTextFlag(flags, name) {
   const value = requiredFlag(flags, name).trim();
   if (!value) {
-    throw new KeepFlashCliError("INVALID_ARGUMENTS", {
+    throw new CluaryCliError("INVALID_ARGUMENTS", {
       details: `--${name} must contain non-whitespace text.`,
     });
   }
@@ -1020,7 +1071,7 @@ function integerFlag(flags, name, { max = Number.POSITIVE_INFINITY } = {}) {
   if (value === undefined) return undefined;
   const number = Number(value);
   if (!Number.isInteger(number) || number <= 0 || number > max) {
-    throw new KeepFlashCliError("INVALID_ARGUMENTS", {
+    throw new CluaryCliError("INVALID_ARGUMENTS", {
       details: Number.isFinite(max)
         ? `--${name} must be an integer between 1 and ${max}.`
         : `--${name} must be a positive integer.`,
@@ -1032,7 +1083,7 @@ function integerFlag(flags, name, { max = Number.POSITIVE_INFINITY } = {}) {
 function requiredIntegerFlag(flags, name) {
   const value = integerFlag(flags, name);
   if (value === undefined) {
-    throw new KeepFlashCliError("MISSING_REQUIRED_ARGUMENT");
+    throw new CluaryCliError("MISSING_REQUIRED_ARGUMENT");
   }
   return value;
 }
@@ -1043,10 +1094,10 @@ function jsonArrayFlag(flags, name, { nonEmpty = false } = {}) {
   try {
     parsed = JSON.parse(value);
   } catch {
-    throw new KeepFlashCliError("INVALID_ARGUMENTS");
+    throw new CluaryCliError("INVALID_ARGUMENTS");
   }
   if (!Array.isArray(parsed) || (nonEmpty && parsed.length === 0)) {
-    throw new KeepFlashCliError("INVALID_ARGUMENTS");
+    throw new CluaryCliError("INVALID_ARGUMENTS");
   }
   return parsed;
 }
@@ -1067,12 +1118,12 @@ function bodyToParagraphBlocks(body) {
 function validateMarkdownInput(markdown) {
   if (markdown === undefined) return undefined;
   if (!markdown.trim()) {
-    throw new KeepFlashCliError("INVALID_ARGUMENTS", {
+    throw new CluaryCliError("INVALID_ARGUMENTS", {
       details: "Markdown must contain non-whitespace text.",
     });
   }
   if (markdown.length > 200_000) {
-    throw new KeepFlashCliError("INVALID_ARGUMENTS", {
+    throw new CluaryCliError("INVALID_ARGUMENTS", {
       details: "Markdown must be 200,000 characters or fewer.",
     });
   }
@@ -1085,8 +1136,8 @@ function readMarkdownInputFile(filePath) {
       readFileSync(path.resolve(filePath), { encoding: "utf8" }),
     );
   } catch (error) {
-    if (error instanceof KeepFlashCliError) throw error;
-    throw new KeepFlashCliError("INVALID_ARGUMENTS", {
+    if (error instanceof CluaryCliError) throw error;
+    throw new CluaryCliError("INVALID_ARGUMENTS", {
       details: `Unable to read --markdown-file: ${error?.code ?? "unknown error"}.`,
     });
   }
@@ -1108,7 +1159,7 @@ function attachmentFlags(flags) {
     const ref = separator > 0 ? value.slice(0, separator).trim() : "";
     const uploadId = separator > 0 ? value.slice(separator + 1).trim() : "";
     if (!/^[A-Za-z0-9._-]{1,100}$/.test(ref) || !uploadId || seen.has(ref)) {
-      throw new KeepFlashCliError("INVALID_ARGUMENTS", {
+      throw new CluaryCliError("INVALID_ARGUMENTS", {
         details: "Each --attachment must be a unique ref=uploadId pair.",
       });
     }
@@ -1122,7 +1173,7 @@ function booleanFlag(flags, name) {
 }
 
 function assertNoFlags(flags) {
-  if (flags.size > 0) throw new KeepFlashCliError("INVALID_ARGUMENTS");
+  if (flags.size > 0) throw new CluaryCliError("INVALID_ARGUMENTS");
 }
 
 function compactObject(value) {
@@ -1144,10 +1195,11 @@ function sanitizeMcpErrorDetails(value) {
 
 function usage() {
   return [
-    "KeepFlash Skill CLI",
+    "Cluary Skill CLI",
     "",
     "  auth login",
     "  auth logout",
+    "  auth migrate <absolute-credential-file> <previous-https-origin>",
     "  status",
     "  context --query <text>",
     "  search --query <text>",

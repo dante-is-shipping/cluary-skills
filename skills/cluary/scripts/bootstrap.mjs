@@ -19,7 +19,7 @@ const execFileAsync = promisify(execFile);
 const bootstrapPath = fileURLToPath(import.meta.url);
 const installedSkillRoot = path.resolve(path.dirname(bootstrapPath), "..");
 const REPOSITORY_URL =
-  "https://github.com/dante-is-shipping/keepflash-skills.git";
+  "https://github.com/dante-is-shipping/cluary-skills.git";
 const REPOSITORY_REF = "refs/heads/main";
 const GIT_LOCAL_TIMEOUT_MS = 3_000;
 const GIT_FETCH_TIMEOUT_MS = 15_000;
@@ -28,7 +28,7 @@ const MAX_RUNTIME_BYTES = 5 * 1024 * 1024;
 const UPDATE_LOCK_STALE_MS = 30_000;
 const seedFiles = [
   ["runtime/instructions.md", "SKILL.md", 0o600],
-  ["scripts/keepflash.mjs", "scripts/keepflash.mjs", 0o700],
+  ["scripts/cluary.mjs", "scripts/cluary.mjs", 0o700],
   ["scripts/setup.mjs", "scripts/setup.mjs", 0o700],
   ["references/tool-contract.md", "references/tool-contract.md", 0o600],
   ["references/troubleshooting.md", "references/troubleshooting.md", 0o600],
@@ -36,38 +36,38 @@ const seedFiles = [
 
 export function getSkillHome(options = {}) {
   if (options.skillHome) return path.resolve(options.skillHome);
-  if (process.env.KEEPFLASH_SKILL_HOME) {
-    return path.resolve(process.env.KEEPFLASH_SKILL_HOME);
+  if (process.env.CLUARY_SKILL_HOME) {
+    return path.resolve(process.env.CLUARY_SKILL_HOME);
   }
   if (process.platform === "darwin") {
     return path.join(
       os.homedir(),
       "Library",
       "Application Support",
-      "KeepFlash",
+      "Cluary",
       "skill",
     );
   }
   if (process.platform === "win32") {
     return path.join(
       process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
-      "KeepFlash",
+      "Cluary",
       "skill",
     );
   }
   return path.join(
     process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"),
-    "keepflash",
+    "cluary",
     "skill",
   );
 }
 
 function repositoryUrl() {
   if (
-    process.env.KEEPFLASH_SKILL_ALLOW_TEST_REPOSITORY === "1" &&
-    process.env.KEEPFLASH_SKILL_REPOSITORY_URL
+    process.env.CLUARY_SKILL_ALLOW_TEST_REPOSITORY === "1" &&
+    process.env.CLUARY_SKILL_REPOSITORY_URL
   ) {
-    return process.env.KEEPFLASH_SKILL_REPOSITORY_URL;
+    return process.env.CLUARY_SKILL_REPOSITORY_URL;
   }
   return REPOSITORY_URL;
 }
@@ -207,7 +207,7 @@ async function ensureRepository(skillHome) {
 }
 
 function runtimeTargetPath(repositoryPath) {
-  const prefix = "skills/keepflash/";
+  const prefix = "skills/cluary/";
   if (!repositoryPath.startsWith(prefix)) return null;
   const relativePath = repositoryPath.slice(prefix.length);
   let targetPath;
@@ -253,9 +253,9 @@ async function listRuntimeFiles(repository, revision) {
     "-z",
     revision,
     "--",
-    "skills/keepflash/runtime",
-    "skills/keepflash/references",
-    "skills/keepflash/scripts",
+    "skills/cluary/runtime",
+    "skills/cluary/references",
+    "skills/cluary/scripts",
   ]);
   const files = [];
   const targets = new Set();
@@ -273,7 +273,7 @@ async function listRuntimeFiles(repository, revision) {
       mode: match[1] === "100755" ? 0o700 : 0o600,
     });
   }
-  for (const requiredPath of ["SKILL.md", "scripts/keepflash.mjs"]) {
+  for (const requiredPath of ["SKILL.md", "scripts/cluary.mjs"]) {
     if (!targets.has(requiredPath)) throw new Error("INCOMPLETE_RUNTIME");
   }
   if (files.length > 100) throw new Error("RUNTIME_FILE_LIMIT_EXCEEDED");
@@ -323,7 +323,7 @@ async function installRevision(skillHome, repository, revision, state) {
 }
 
 async function updateFromRepository(skillHome, state) {
-  if (process.env.KEEPFLASH_SKILL_UPDATE_DISABLED === "1") return state;
+  if (process.env.CLUARY_SKILL_UPDATE_DISABLED === "1") return state;
   const repository = await ensureRepository(skillHome);
   await runGit(
     [
@@ -386,7 +386,7 @@ export async function resolveRuntime(options = {}) {
       revision: state.activeRevision,
       source: state.source,
       skillPath: path.join(versionDirectory, "SKILL.md"),
-      cliPath: path.join(versionDirectory, "scripts", "keepflash.mjs"),
+      cliPath: path.join(versionDirectory, "scripts", "cluary.mjs"),
       ...(startingRevision !== state.activeRevision
         ? { updatedFrom: startingRevision }
         : {}),
@@ -467,7 +467,7 @@ export async function main(argv = process.argv.slice(2)) {
 if (process.argv[1] && path.resolve(process.argv[1]) === bootstrapPath) {
   main().catch((error) => {
     process.stderr.write(
-      `KEEPFLASH_SKILL_UPDATE_FAILED: ${error?.message || "unknown error"}\n`,
+      `CLUARY_SKILL_UPDATE_FAILED: ${error?.message || "unknown error"}\n`,
     );
     process.exitCode = 1;
   });
