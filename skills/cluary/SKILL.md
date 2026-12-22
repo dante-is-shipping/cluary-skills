@@ -13,7 +13,7 @@ node "<installed-skill-directory>/scripts/bootstrap.mjs" resolve --json
 ```
 
 The bootstrap checks the canonical `dante-is-shipping/cluary-skills` GitHub
-repository on every activation. It downloads files only when `main` points to a
+repository after six hours or on an explicit `check --json`. It downloads files only when `main` points to a
 new commit and otherwise reuses the shared user cache. If GitHub is unavailable,
 it returns the last successful runtime or the installed seed.
 

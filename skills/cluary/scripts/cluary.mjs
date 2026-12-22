@@ -2,14 +2,7 @@
 
 import { spawn as nodeSpawn } from "node:child_process";
 import crypto from "node:crypto";
-import {
-  chmod,
-  lstat,
-  mkdir,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,22 +21,32 @@ class CluaryCliError extends Error {
   }
 }
 
+function credentialProfile(env) {
+  const profile = env.CLUARY_PROFILE?.trim() || "default";
+  if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(profile))
+    throw new CluaryCliError("INVALID_PROFILE");
+  return profile;
+}
+
 export function getCredentialPath({
   env = process.env,
   platform = process.platform,
   homeDir = os.homedir(),
   configHome,
 } = {}) {
+  const profile = credentialProfile(env);
+  const filename =
+    profile === "default" ? "credentials.json" : `credentials-${profile}.json`;
   if (configHome) {
     return platform === "win32"
-      ? path.win32.join(configHome, "credentials.json")
-      : path.join(configHome, "credentials.json");
+      ? path.win32.join(configHome, filename)
+      : path.join(configHome, filename);
   }
 
   if (platform === "win32") {
     const appData =
       env.APPDATA || path.win32.join(homeDir, "AppData", "Roaming");
-    return path.win32.join(appData, "Cluary", "credentials.json");
+    return path.win32.join(appData, "Cluary", filename);
   }
 
   if (platform === "darwin") {
@@ -52,14 +55,14 @@ export function getCredentialPath({
       "Library",
       "Application Support",
       "Cluary",
-      "credentials.json",
+      filename,
     );
   }
 
   return path.join(
     env.XDG_CONFIG_HOME || path.join(homeDir, ".config"),
     "cluary",
-    "credentials.json",
+    filename,
   );
 }
 
@@ -79,20 +82,14 @@ export async function readCredential(options = {}) {
         typeof value.createdAt === "string" ? value.createdAt : undefined,
     };
   } catch (error) {
-    if (
-      error?.code === "ENOENT" ||
-      error instanceof SyntaxError
-    ) {
+    if (error?.code === "ENOENT" || error instanceof SyntaxError) {
       return null;
     }
     throw error;
   }
 }
 
-export async function writeCredential({
-  credential,
-  ...options
-}) {
+export async function writeCredential({ credential, ...options }) {
   if (!credential?.token?.trim()) {
     throw new CluaryCliError("INVALID_CREDENTIAL");
   }
@@ -174,9 +171,7 @@ export async function resolveCredential(options = {}) {
     return {
       token: envToken,
       source: "environment",
-      baseUrl: normalizeBaseUrl(
-        env.CLUARY_BASE_URL || options.baseUrl,
-      ),
+      baseUrl: normalizeBaseUrl(env.CLUARY_BASE_URL || options.baseUrl),
     };
   }
 
@@ -194,10 +189,7 @@ export async function resolveCredential(options = {}) {
 
 export function openBrowserUrl(
   url,
-  {
-    platform = process.platform,
-    spawn = nodeSpawn,
-  } = {},
+  { platform = process.platform, spawn = nodeSpawn } = {},
 ) {
   const parsed = new URL(url);
   if (!["http:", "https:"].includes(parsed.protocol)) {
@@ -223,6 +215,9 @@ export function openBrowserUrl(
     shell: false,
     stdio: "ignore",
   });
+  child.once?.("error", () => {
+    /* The verification URL has already been printed. */
+  });
   child.unref();
   return true;
 }
@@ -230,9 +225,13 @@ export function openBrowserUrl(
 export async function login(options = {}) {
   const env = options.env ?? process.env;
   const fetchImpl = options.fetch ?? globalThis.fetch;
+  if (env.CLUARY_ACCESS_TOKEN?.trim())
+    throw new CluaryCliError("MANAGED_TOKEN");
+  const profile = credentialProfile(env);
   const sleep = options.sleep ?? delay;
   const now = options.now ?? Date.now;
-  const write = options.write ?? ((value) => process.stdout.write(`${value}\n`));
+  const write =
+    options.write ?? ((value) => process.stderr.write(`${value}\n`));
   const openBrowser =
     options.openBrowser ??
     ((url) =>
@@ -240,23 +239,27 @@ export async function login(options = {}) {
         platform: options.platform,
         spawn: options.spawn,
       }));
-  const baseUrl = normalizeBaseUrl(
-    options.baseUrl || env.CLUARY_BASE_URL,
-  );
+  const baseUrl = normalizeBaseUrl(options.baseUrl || env.CLUARY_BASE_URL);
 
-  const started = await fetchImpl(
-    `${baseUrl}/api/agent-access/device/code`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify({
-        client_name: options.clientName || "Cluary Skill",
-      }),
+  const started = await fetchImpl(`${baseUrl}/api/agent-access/device/code`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "Accept-Language": /^zh/i.test(
+        env.CLUARY_LOCALE || env.LC_ALL || env.LANG || "",
+      )
+        ? "zh"
+        : "en",
     },
-  );
+    body: JSON.stringify({
+      client_name: (
+        options.clientName ||
+        env.CLUARY_CLIENT_NAME?.trim() ||
+        (profile === "default" ? "Cluary Skill" : `Cluary · ${profile}`)
+      ).slice(0, 80),
+    }),
+  });
   const authorization = await readJsonResponse(started);
 
   if (
@@ -270,8 +273,7 @@ export async function login(options = {}) {
   }
 
   const verificationUrl =
-    authorization.verification_uri_complete ||
-    authorization.verification_uri;
+    authorization.verification_uri_complete || authorization.verification_uri;
   if (typeof verificationUrl !== "string") {
     throw new CluaryCliError("DEVICE_AUTH_START_FAILED");
   }
@@ -280,7 +282,7 @@ export async function login(options = {}) {
   write(`Authorization code: ${authorization.user_code}`);
 
   try {
-    await openBrowser(verificationUrl);
+    if (env.CLUARY_NO_BROWSER !== "1") await openBrowser(verificationUrl);
   } catch {
     write("The browser did not open automatically. Use the URL above.");
   }
@@ -292,19 +294,16 @@ export async function login(options = {}) {
   while (now() < deadline) {
     await sleep(intervalSeconds * 1_000);
 
-    const polled = await fetchImpl(
-      `${baseUrl}/api/agent-access/device/token`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          device_code: authorization.device_code,
-        }),
+    const polled = await fetchImpl(`${baseUrl}/api/agent-access/device/token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
       },
-    );
+      body: JSON.stringify({
+        device_code: authorization.device_code,
+      }),
+    });
     const payload = await readJsonResponse(polled);
 
     if (
@@ -318,7 +317,9 @@ export async function login(options = {}) {
         createdAt: new Date().toISOString(),
       };
       await writeCredential({ credential, ...credentialOptions(options) });
-      write("Cluary connected. Returning to the original request.");
+      write(
+        "Cluary authorization saved. Returning to the original request.",
+      );
       return { ...credential, source: "file" };
     }
 
@@ -348,7 +349,8 @@ export async function login(options = {}) {
 }
 
 export async function logout(options = {}) {
-  const write = options.write ?? ((value) => process.stdout.write(`${value}\n`));
+  const write =
+    options.write ?? ((value) => process.stdout.write(`${value}\n`));
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const credential = await resolveCredential(options);
 
@@ -390,71 +392,79 @@ export async function logout(options = {}) {
   return { loggedOut: true, source: credential.source };
 }
 
-export async function callMcpTool(
-  toolName,
-  argumentsValue,
-  {
-    token,
-    baseUrl = DEFAULT_BASE_URL,
-    fetch: fetchImpl = globalThis.fetch,
-  },
+async function mcpRequest(
+  method,
+  params,
+  { token, baseUrl = DEFAULT_BASE_URL, fetch: fetchImpl = globalThis.fetch },
 ) {
-  const response = await fetchImpl(`${normalizeBaseUrl(baseUrl)}/api/mcp`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json, text/event-stream",
-      "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: toolName,
-        arguments: argumentsValue,
-      },
-    }),
-  });
-
-  if (!response.ok) {
-    throw new CluaryCliError(
-      response.status === 401 ? "UNAUTHORIZED" : "MCP_HTTP_ERROR",
-      { status: response.status },
-    );
+  const url = `${normalizeBaseUrl(baseUrl)}/api/mcp`;
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+    Authorization: `Bearer ${token}`,
+  };
+  async function send(method, params, id) {
+    const response = await fetchImpl(url, {
+      method: "POST",
+      headers: { ...headers },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    }).catch((cause) => {
+      throw new CluaryCliError("NETWORK_ERROR", { cause });
+    });
+    if (!response.ok) {
+      const code =
+        {
+          401: "UNAUTHORIZED",
+          403: "MCP_FORBIDDEN",
+          429: "RATE_LIMITED",
+          503: "SERVICE_UNAVAILABLE",
+        }[response.status] ?? "MCP_HTTP_ERROR";
+      throw new CluaryCliError(code, { status: response.status });
+    }
+    return response;
   }
-
-  return parseMcpResponse(response);
+  const init = await send(
+    "initialize",
+    {
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      capabilities: {},
+      clientInfo: { name: "cluary-skill", version: "1.1.0" },
+    },
+    1,
+  );
+  const { protocolVersion } = await parseMcpResponse(init);
+  if (!["2025-03-26", "2025-06-18", "2025-11-25"].includes(protocolVersion))
+    throw new CluaryCliError("UNSUPPORTED_PROTOCOL");
+  headers["MCP-Protocol-Version"] = protocolVersion;
+  const sessionId = init.headers.get("Mcp-Session-Id");
+  if (sessionId) headers["Mcp-Session-Id"] = sessionId;
+  const ready = await send("notifications/initialized", {});
+  await ready.body?.cancel();
+  return parseMcpResponse(await send(method, params, 2));
 }
 
-export async function listMcpTools({
-  token,
-  baseUrl = DEFAULT_BASE_URL,
-  fetch: fetchImpl = globalThis.fetch,
-}) {
-  const response = await fetchImpl(`${normalizeBaseUrl(baseUrl)}/api/mcp`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json, text/event-stream",
-      "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/list",
-      params: {},
-    }),
-  });
-  if (!response.ok) {
-    throw new CluaryCliError(
-      response.status === 401 ? "UNAUTHORIZED" : "MCP_HTTP_ERROR",
-      { status: response.status },
+export async function callMcpTool(toolName, argumentsValue, options) {
+  try {
+    return await mcpRequest(
+      "tools/call",
+      { name: toolName, arguments: argumentsValue },
+      options,
     );
+  } catch (error) {
+    if (
+      ["MCP_PROTOCOL_ERROR", "MCP_TOOL_ERROR"].includes(error.code) &&
+      /unknown tool|tool .*not found|no such tool/i.test(error.details ?? "")
+    ) {
+      throw new CluaryCliError("SERVER_CAPABILITY_UNAVAILABLE", {
+        details: toolName,
+      });
+    }
+    throw error;
   }
-  const result = await parseMcpResponse(response);
+}
+
+export async function listMcpTools(options) {
+  const result = await mcpRequest("tools/list", {}, options);
   if (!Array.isArray(result?.tools)) {
     throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
@@ -500,8 +510,14 @@ export async function parseMcpResponse(response) {
     const text = result.content?.find(
       (item) => item?.type === "text" && typeof item.text === "string",
     )?.text;
+    const structured = result.structuredContent;
+    const details = structured?.code
+      ? [structured.code, structured.message, structured.resolution]
+          .filter(Boolean)
+          .join(" ")
+      : text;
     throw new CluaryCliError("MCP_TOOL_ERROR", {
-      details: sanitizeMcpErrorDetails(text),
+      details: sanitizeMcpErrorDetails(details),
     });
   }
   if (result.structuredContent !== undefined) {
@@ -528,11 +544,8 @@ export async function callToolWithAuthorizationRetry(
   dependencies = {},
 ) {
   const getCredential =
-    dependencies.resolveCredential ??
-    (() => resolveCredential(dependencies));
-  const performLogin =
-    dependencies.login ??
-    (() => login(dependencies));
+    dependencies.resolveCredential ?? (() => resolveCredential(dependencies));
+  const performLogin = dependencies.login ?? (() => login(dependencies));
   const performToolCall =
     dependencies.callTool ??
     ((name, args, credential) =>
@@ -541,16 +554,8 @@ export async function callToolWithAuthorizationRetry(
         baseUrl: credential.baseUrl,
         fetch: dependencies.fetch,
       }));
-  const listTools =
-    dependencies.listTools ??
-    (dependencies.callTool
-      ? null
-      : (credential) =>
-          listMcpTools({
-            token: credential.token,
-            baseUrl: credential.baseUrl,
-            fetch: dependencies.fetch,
-          }));
+  // Optional discovery for hosts that already have a tool catalogue.
+  const listTools = dependencies.listTools;
 
   const performCompatibleToolCall = async (credential) => {
     if (listTools) {
@@ -566,7 +571,7 @@ export async function callToolWithAuthorizationRetry(
 
   let credential = await getCredential();
   if (!credential) {
-    credential = await performLogin();
+    return performCompatibleToolCall(await performLogin());
   }
 
   try {
@@ -578,6 +583,18 @@ export async function callToolWithAuthorizationRetry(
     }
   }
 
+  // A new grant can belong to a different library. Require the caller to
+  // check the destination before submitting a write under that grant.
+  if (
+    [
+      "cluary_create_note",
+      "cluary_create_image_note",
+      "cluary_prepare_image_upload",
+      "cluary_update_note",
+    ].includes(toolName)
+  ) {
+    throw new CluaryCliError("WRITE_REAUTH_REQUIRED");
+  }
   const refreshedCredential = await performLogin();
   return performCompatibleToolCall(refreshedCredential);
 }
@@ -669,7 +686,7 @@ export async function uploadImageFile(input, dependencies = {}) {
 
 export function buildToolCall(argv) {
   const [command, ...rest] = argv;
-  const flags = parseFlags(rest);
+  const flags = commandFlags(command, rest);
 
   if (command === "context") {
     return {
@@ -715,7 +732,8 @@ export function buildToolCall(argv) {
       arguments: compactObject({
         noteId: requiredFlag(flags, "id"),
         maxTokens: integerFlag(flags, "max-tokens"),
-        includeBlocks: true,
+        includeBlocks: booleanFlag(flags, "for-edit") ?? false,
+        cursor: stringFlag(flags, "cursor"),
         includeMetadata: true,
         includeImageAssets: booleanFlag(flags, "images"),
       }),
@@ -812,8 +830,7 @@ export function buildToolCall(argv) {
 
 export async function main(argv, dependencies = {}) {
   const write =
-    dependencies.write ??
-    ((value) => process.stdout.write(`${value}\n`));
+    dependencies.write ?? ((value) => process.stdout.write(`${value}\n`));
   const [command, subcommand] = argv;
 
   if (!command || command === "help" || command === "--help") {
@@ -827,6 +844,8 @@ export async function main(argv, dependencies = {}) {
     write(`Copied the credential locally for ${DEFAULT_BASE_URL}. No connection was attempted.`);
     return;
   }
+  if (command === "auth" && argv.length !== 2)
+    throw new CluaryCliError("INVALID_ARGUMENTS");
   if (command === "auth" && subcommand === "login") {
     await login({ ...dependencies, write });
     return;
@@ -836,24 +855,53 @@ export async function main(argv, dependencies = {}) {
     return;
   }
   if (command === "status") {
-    const credential = await resolveCredential(dependencies);
-    write(
-      JSON.stringify(
-        credential
-          ? {
-              connected: true,
-              source: credential.source,
-              baseUrl: credential.baseUrl,
-            }
-          : { connected: false },
-        null,
-        2,
-      ),
-    );
+    const flags = commandFlags("status", argv.slice(1));
+    const credential = await (
+      dependencies.resolveCredential ?? resolveCredential
+    )(dependencies);
+    const status = {
+      configured: !!credential,
+      verified: false,
+      source: credential?.source,
+      baseUrl: credential?.baseUrl,
+      profile:
+        credential?.source === "environment"
+          ? undefined
+          : credentialProfile(dependencies.env ?? process.env),
+    };
+    if (credential && flags.has("verify")) {
+      try {
+        const result = await (dependencies.callTool ?? callMcpTool)(
+          "cluary_list_spaces",
+          {},
+          { ...credential, fetch: dependencies.fetch },
+        );
+        if (!Array.isArray(result?.spaces))
+          throw new CluaryCliError("INVALID_MCP_RESPONSE");
+        status.verified = true;
+        status.connectionName = result.connectionName;
+        status.spaceCount = result.spaces.length;
+        if (result.spaces.every((s) => typeof s.canCreateNote === "boolean")) {
+          status.permissions = Object.fromEntries(
+            ["canCreateNote", "canCreateImageNote", "canUpdateNote"].map(
+              (key) => [key, result.spaces.some((space) => space[key])],
+            ),
+          );
+        }
+      } catch (error) {
+        status.error =
+          error.status === 401
+            ? credential.source === "environment"
+              ? "INVALID_ENV_TOKEN"
+              : "UNAUTHORIZED"
+            : (error.code ?? "VERIFICATION_FAILED");
+      }
+    }
+    write(JSON.stringify(status, null, 2));
     return;
   }
   if (command === "upload-image") {
-    const flags = parseFlags(argv.slice(1));
+    const flags = commandFlags(command, argv.slice(1));
     const result = await uploadImageFile(
       {
         filePath: requiredFlag(flags, "file"),
@@ -880,6 +928,26 @@ export function formatCliError(error) {
     EEXIST: "An existing Cluary credential was left unchanged.",
     MIGRATION_OVERRIDE: "Unset CLUARY_ACCESS_TOKEN and CLUARY_BASE_URL before migrating.",
     MIGRATION_SOURCE_INVALID: "Check the previous credential file and its HTTPS origin, or use auth login.",
+    WRITE_REAUTH_REQUIRED:
+      "Sign in again and verify the destination before retrying this write.",
+    INVALID_PROFILE:
+      "Use a lowercase profile name containing letters, digits, underscores or hyphens.",
+    MANAGED_TOKEN:
+      "A managed credential is set. Use status --verify to check it.",
+    INVALID_ARGUMENTS: "Invalid arguments. Run --help for supported commands.",
+    UNAUTHORIZED:
+      "Authorization was rejected. Verify your connection in Cluary Settings.",
+    NETWORK_ERROR:
+      "Could not reach Cluary. Check the connection. Retry an uncertain write only with the original idempotency key.",
+    MCP_FORBIDDEN:
+      "MCP access denied. Check the configured origin and permissions.",
+    RATE_LIMITED: "Too many requests. Retry later.",
+    SERVICE_UNAVAILABLE:
+      "Cluary is temporarily unavailable. Retry with the same credentials.",
+    MCP_HTTP_ERROR: `Cluary returned HTTP ${error?.status}. Check the endpoint.`,
+    UNSUPPORTED_PROTOCOL:
+      "This MCP protocol version is unsupported. Check for a Skill update.",
+    INVALID_MCP_RESPONSE: "The MCP endpoint returned an invalid response.",
     ACCESS_DENIED: "Cluary authorization was denied.",
     EXPIRED_TOKEN: "Cluary authorization expired. Run the request again.",
     INVALID_GRANT: "This Cluary authorization request is no longer valid.",
@@ -916,9 +984,7 @@ function credentialOptions(options) {
 
 function normalizeBaseUrl(value) {
   const raw =
-    typeof value === "string" && value.trim()
-      ? value.trim()
-      : DEFAULT_BASE_URL;
+    typeof value === "string" && value.trim() ? value.trim() : DEFAULT_BASE_URL;
   const parsed = new URL(raw);
   if (!["http:", "https:"].includes(parsed.protocol)) {
     throw new CluaryCliError("INVALID_BASE_URL");
@@ -968,9 +1034,9 @@ function normalizeUploadPurpose(value) {
 function detectImageMimeType(bytes) {
   if (
     bytes.length >= 8 &&
-    bytes.subarray(0, 8).equals(
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    )
+    bytes
+      .subarray(0, 8)
+      .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
   ) {
     return "image/png";
   }
@@ -1015,6 +1081,61 @@ function delay(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
+const commandOptions = new Map(
+  Object.entries({
+    context: "query max-tokens space type",
+    search: "query mode limit cursor space type",
+    list: "limit cursor space type",
+    read: "id max-tokens images for-edit cursor",
+    spaces: "",
+    status: "verify",
+    create:
+      "title space body markdown markdown-file blocks-json attachment idempotency-key",
+    update: "id base-revision title operations-json idempotency-key",
+    "upload-image": "file purpose idempotency-key",
+    "create-image-note":
+      "upload-id title description-markdown space source-url idempotency-key",
+    "asset-url": "id",
+  }),
+);
+
+function commandFlags(command, args) {
+  const options = commandOptions.get(command);
+  if (options === undefined) throw new CluaryCliError("UNKNOWN_COMMAND");
+  const flags = parseFlags(args);
+  for (const key of flags.keys()) {
+    if (!options.split(" ").includes(key))
+      throw new CluaryCliError("INVALID_ARGUMENTS", {
+        details: `Unsupported option --${key} for ${command}.`,
+      });
+  }
+  if (
+    flags.has("mode") &&
+    !["hybrid", "keyword", "semantic"].includes(stringFlag(flags, "mode"))
+  )
+    throw new CluaryCliError("INVALID_ARGUMENTS", {
+      details: "Use hybrid, keyword or semantic.",
+    });
+  if (
+    arrayFlag(flags, "type")?.some(
+      (type) =>
+        ![
+          "NOTE",
+          "IMAGE",
+          "PDF",
+          "VIDEO",
+          "FILE",
+          "WEB_CLIP",
+          "EXCERPT",
+        ].includes(type),
+    )
+  )
+    throw new CluaryCliError("INVALID_ARGUMENTS", {
+      details: "Unsupported note type.",
+    });
+  return flags;
+}
+
 function parseFlags(args) {
   const flags = new Map();
 
@@ -1025,7 +1146,8 @@ function parseFlags(args) {
     }
 
     const name = part.slice(2);
-    if (name === "images") {
+    if (["images", "verify", "for-edit"].includes(name)) {
+      if (flags.has(name)) throw new CluaryCliError("INVALID_ARGUMENTS");
       flags.set(name, true);
       continue;
     }
@@ -1186,6 +1308,7 @@ function sanitizeMcpErrorDetails(value) {
   if (typeof value !== "string") return undefined;
   const normalized = value
     .replace(/\x1B\[[0-?]*[ -\/]*[@-~]/g, "")
+    .replace(/https?:\/\/[^\s"'<>]+\?[^\s"'<>]+/gi, "[redacted-url]")
     .replace(/kf_mcp_live_[A-Za-z0-9_-]+/g, "[redacted-token]")
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ")
     .trim();
@@ -1200,11 +1323,11 @@ function usage() {
     "  auth login",
     "  auth logout",
     "  auth migrate <absolute-credential-file> <previous-https-origin>",
-    "  status",
+    "  status [--verify]",
     "  context --query <text>",
     "  search --query <text>",
     "  list [--limit <1-50>] [--cursor <cursor>] [--space <id>] [--type <type>]",
-    "  read --id <noteId> [--images]",
+    "  read --id <noteId> [--images] [--for-edit] [--cursor <cursor>] [--max-tokens <n>]",
     "  spaces",
     "  upload-image --file <path> --purpose <image-note|note-block> --idempotency-key <key>",
     "  create --title <text> [--space <id>] [--body <text> | --markdown <text> | --markdown-file <path> | --blocks-json <json>] --idempotency-key <key>",

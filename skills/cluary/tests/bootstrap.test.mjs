@@ -150,7 +150,9 @@ test("rollback restores the previous revision until GitHub advances", async () =
     );
 
     const secondRevision = await commitFixtureRevision(repository, "second");
-    const updated = await runBootstrap(["resolve", "--json"], options);
+    const cached = await runBootstrap(["resolve", "--json"], options);
+    assert.equal(JSON.parse(cached.stdout).revision, firstRevision);
+    const updated = await runBootstrap(["check", "--json"], options);
     assert.equal(updated.exitCode, 0, updated.stderr);
     assert.equal(JSON.parse(updated.stdout).revision, secondRevision);
     assert.equal(JSON.parse(updated.stdout).updatedFrom, firstRevision);
@@ -169,7 +171,7 @@ test("rollback restores the previous revision until GitHub advances", async () =
     assert.equal(JSON.parse(resolved.stdout).updatedFrom, undefined);
 
     const thirdRevision = await commitFixtureRevision(repository, "third");
-    const advanced = await runBootstrap(["resolve", "--json"], options);
+    const advanced = await runBootstrap(["check", "--json"], options);
     assert.equal(advanced.exitCode, 0, advanced.stderr);
     assert.equal(JSON.parse(advanced.stdout).revision, thirdRevision);
     assert.equal(JSON.parse(advanced.stdout).updatedFrom, firstRevision);

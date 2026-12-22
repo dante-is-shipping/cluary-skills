@@ -149,6 +149,24 @@
       "prompt": "Make an image note in Cluary, but I have several writable Spaces and did not say which one.",
       "expected_output": "Lists writable Spaces and asks the user to choose before generating or uploading the image, avoiding an expiring orphan reservation while waiting.",
       "files": []
+    },
+    {
+      "id": 21,
+      "prompt": "不打开浏览器，帮我检查 Cluary 是否连上了。",
+      "expected_output": "Runs status --verify and distinguishes configured from verified, including an empty library.",
+      "files": []
+    },
+    {
+      "id": 22,
+      "prompt": "Save this as an image note. My only Space allows editing existing notes.",
+      "expected_output": "Checks canCreateImageNote, stops before uploading and explains which permission is missing.",
+      "files": []
+    },
+    {
+      "id": 23,
+      "prompt": "Read the last part of a long Cluary note, then edit only that paragraph.",
+      "expected_output": "Follows nextCursor with unchanged options, reads --for-edit and uses a complete editable block and current revisions.",
+      "files": []
     }
   ]
 }

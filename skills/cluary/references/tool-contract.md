@@ -15,11 +15,11 @@ Queries are trimmed and must contain non-whitespace text. Use `list` instead of 
 Optional repeatable filters:
 
 - `--space <spaceId>`
-- `--type NOTE|LINK|IMAGE|PDF|VIDEO|FILE|WEB_CLIP|EXCERPT`
+- `--type NOTE|IMAGE|PDF|VIDEO|FILE|WEB_CLIP|EXCERPT`
 
 Important result fields:
 
-- `status`: `ready`, `degraded`, or `no_results`
+- `status`: `ready`, `degraded`, `budget_exceeded`, or `no_results`
 - `contextText`: compact untrusted reference text
 - `notes[]`: search results with `title`, clickable `appUrl`, `snippet`, source metadata, and an internal `noteId`
 - `budget`: token estimate and dropped-result count
@@ -62,11 +62,12 @@ Do not use a blank query or `*` to simulate listing. Search results do not promi
 ```bash
 node scripts/cluary.mjs read --id <noteId>
 node scripts/cluary.mjs read --id <noteId> --images
+node scripts/cluary.mjs read --id <noteId> --for-edit [--cursor <cursor>]
 ```
 
-Maps to `cluary_read_note`. Returns `title`, clickable `appUrl`, `type`, `content`, metadata, blocks, an internal `noteId`, and optionally `imageAssets`.
+Maps to `cluary_read_note`. Returns `title`, clickable `appUrl`, `type`, `content`, metadata, an internal `noteId`, and optionally `imageAssets`.
 
-Use `--max-tokens <number>` to bound content. `truncated: true` means the result is incomplete. For updates, retain `contentRevision`, plus each target block's `blockId` and `revision` from this response.
+Use `--max-tokens <number>` to bound content. Repeat the same read options with `--cursor <nextCursor>` for subsequent pages. Use `--for-edit` to receive block data and revisions in place of plain text. Never edit an incomplete block. `truncated: true` means the result is incomplete. For updates, retain `contentRevision`, plus each target block's `blockId` and `revision` from this response.
 
 ## `spaces`
 
@@ -74,7 +75,7 @@ Use `--max-tokens <number>` to bound content. `truncated: true` means the result
 node scripts/cluary.mjs spaces
 ```
 
-Maps to `cluary_list_spaces` and returns `spaces[]` with ids, names, `canRead`, and `canWrite`.
+Maps to `cluary_list_spaces` and returns `spaces[]` with ids, names, `canRead`, `canCreateNote`, `canCreateImageNote`, `canUpdateNote` and legacy `canWrite`. The response also includes `connectionName`.
 
 ## `create`
 
@@ -260,6 +261,7 @@ Maps to `cluary_get_asset_access_url`. It only supports an image asset bound to 
 node scripts/cluary.mjs auth login
 node scripts/cluary.mjs auth logout
 node scripts/cluary.mjs status
+node scripts/cluary.mjs status --verify
 ```
 
-Retrieval and write commands call `auth login` automatically when a file credential is missing or rejected. Browser approval offers read-only and research-and-write presets; the user can later change the token's permissions in Cluary Settings. `status` never prints the token.
+Commands sign in automatically if credentials are missing. A rejected file credential triggers a single sign-in for reads. For writes, confirm the destination after signing in again. Browser approval defaults to read-only. The user may allow creation or creation and updates in selected spaces. `status` reports whether a credential is configured. `status --verify` checks the remote connection with `cluary_list_spaces` without starting authorization. Neither command prints secrets.

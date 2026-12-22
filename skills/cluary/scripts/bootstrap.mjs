@@ -366,7 +366,10 @@ export async function resolveRuntime(options = {}) {
     const startingRevision = state.activeRevision;
     let updateWarning;
     try {
-      state = await updateFromRepository(skillHome, state);
+      const age = Date.now() - Date.parse(state.lastCheckedAt);
+      const fresh = !state.lastError && age >= 0 && age < 6 * 60 * 60 * 1000;
+      if (options.force || !fresh)
+        state = await updateFromRepository(skillHome, state);
     } catch {
       updateWarning = "GIT_UPDATE_FAILED";
       state = {
@@ -454,7 +457,7 @@ export async function main(argv = process.argv.slice(2)) {
       ? await rollbackRuntime()
       : command === "status"
         ? await runtimeStatus()
-        : await resolveRuntime();
+        : await resolveRuntime({ force: command === "check" });
   process.stdout.write(
     argv.includes("--json")
       ? `${JSON.stringify(result)}\n`

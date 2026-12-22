@@ -1,22 +1,17 @@
 import assert from "node:assert/strict";
-import {
-  mkdtemp,
-  readFile,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import {
   buildToolCall,
+  callMcpTool,
+  main,
   callToolWithAuthorizationRetry,
   formatCliError,
   getCredentialPath,
   login,
-  main,
   logout,
   openBrowserUrl,
   parseMcpResponse,
@@ -26,9 +21,7 @@ import {
 } from "../scripts/cluary.mjs";
 
 function createTestToken(label) {
-  return [["kf", "mcp", "live"].join("_"), label, "x".repeat(24)].join(
-    "_",
-  );
+  return [["kf", "mcp", "live"].join("_"), label, "x".repeat(24)].join("_");
 }
 
 const FILE_TEST_TOKEN = createTestToken("fixture");
@@ -155,7 +148,10 @@ test("writes file credentials with user-only permissions", async () => {
 
     assert.equal(fileStat.mode & 0o777, 0o600);
     assert.equal(directoryStat.mode & 0o777, 0o700);
-    assert.equal((await readCredential({ configHome })).token.startsWith("kf_"), true);
+    assert.equal(
+      (await readCredential({ configHome })).token.startsWith("kf_"),
+      true,
+    );
   });
 });
 
@@ -365,17 +361,21 @@ test("tool calls fail clearly when the deployed server lacks the requested capab
   let toolCalled = false;
   await assert.rejects(
     () =>
-      callToolWithAuthorizationRetry("cluary_create_image_note", {}, {
-        resolveCredential: async () => ({
-          token: FILE_TEST_TOKEN,
-          baseUrl: "https://cluary.com",
-          source: "file",
-        }),
-        listTools: async () => ["cluary_search_notes"],
-        callTool: async () => {
-          toolCalled = true;
+      callToolWithAuthorizationRetry(
+        "cluary_create_image_note",
+        {},
+        {
+          resolveCredential: async () => ({
+            token: FILE_TEST_TOKEN,
+            baseUrl: "https://cluary.com",
+            source: "file",
+          }),
+          listTools: async () => ["cluary_search_notes"],
+          callTool: async () => {
+            toolCalled = true;
+          },
         },
-      }),
+      ),
     (error) =>
       error?.code === "SERVER_CAPABILITY_UNAVAILABLE" &&
       error?.details === "cluary_create_image_note",
@@ -494,7 +494,7 @@ test("maps retrieval CLI commands to the MCP tool contract", () => {
     toolName: "cluary_read_note",
     arguments: {
       noteId: "note-1",
-      includeBlocks: true,
+      includeBlocks: false,
       includeMetadata: true,
       includeImageAssets: true,
     },
@@ -548,8 +548,8 @@ test("rejects blank retrieval queries and search limits outside 1 to 50", () => 
     },
   );
   assert.equal(
-    buildToolCall(["search", "--query", "RAG", "--limit", "50"])
-      .arguments.limit,
+    buildToolCall(["search", "--query", "RAG", "--limit", "50"]).arguments
+      .limit,
     50,
   );
 });
@@ -575,15 +575,11 @@ test("maps note creation to writable blocks and an idempotency key", () => {
         blocks: [
           {
             type: "paragraph",
-            content: [
-              { type: "text", text: "First paragraph", styles: {} },
-            ],
+            content: [{ type: "text", text: "First paragraph", styles: {} }],
           },
           {
             type: "paragraph",
-            content: [
-              { type: "text", text: "Second paragraph", styles: {} },
-            ],
+            content: [{ type: "text", text: "Second paragraph", styles: {} }],
           },
         ],
         idempotencyKey: "create-research-notes-1",
@@ -874,6 +870,150 @@ test("Skill instructions define safe activation, citations, and automatic author
   assert.equal(evals.skill_name, "cluary");
   assert.equal(evals.evals.length >= 12, true);
   assert.ok(
-    evals.evals.some((item) => /cluary_list_notes/.test(item.expected_output)),
+    evals.evals.some((item) =>
+      /cluary_list_notes/.test(item.expected_output),
+    ),
   );
+});
+
+test("status separates file presence from verified access without logging in", async () => {
+  const reports = [];
+  let calls = 0;
+  const dependencies = {
+    env: { CLUARY_ACCESS_TOKEN: FILE_TEST_TOKEN },
+    write: (x) => reports.push(JSON.parse(x)),
+    login: async () => assert.fail("status must not start login"),
+    callTool: async (name) => {
+      calls++;
+      assert.equal(name, "cluary_list_spaces");
+      return { connectionName: "Test", spaces: [] };
+    },
+  };
+  await main(["status"], dependencies);
+  assert.equal(calls, 0);
+  assert.equal(reports[0].configured, true);
+  assert.equal(reports[0].verified, false);
+  await main(["status", "--verify"], dependencies);
+  assert.equal(reports[1].verified, true);
+  assert.equal(reports[1].spaceCount, 0);
+  await main(["status", "--verify"], {
+    ...dependencies,
+    callTool: async () => {
+      throw { status: 401 };
+    },
+  });
+  assert.equal(reports[2].error, "INVALID_ENV_TOKEN");
+  assert.equal(JSON.stringify(reports).includes(FILE_TEST_TOKEN), false);
+});
+
+test("negotiates protocol and forwards a single MCP session to notifications and calls", async () => {
+  const seen = [];
+  const result = await callMcpTool(
+    "cluary_list_spaces",
+    {},
+    {
+      token: FILE_TEST_TOKEN,
+      fetch: async (url, { headers, body }) => {
+        const request = JSON.parse(body);
+        seen.push(request.method);
+        if (request.method === "initialize") {
+          const response = jsonResponse({
+            result: {
+              protocolVersion: "2025-11-25",
+              capabilities: { tools: {} },
+            },
+          });
+          response.headers.set("Mcp-Session-Id", "fixture");
+          return response;
+        }
+        assert.equal(headers["Mcp-Session-Id"], "fixture");
+        assert.equal(headers["MCP-Protocol-Version"], "2025-11-25");
+        if (request.method === "notifications/initialized") {
+          assert.equal(request.id, undefined);
+          return new Response(null, { status: 202 });
+        }
+        return jsonResponse({ result: { structuredContent: { spaces: [] } } });
+      },
+    },
+  );
+  assert.deepEqual(result, { spaces: [] });
+  assert.deepEqual(seen, [
+    "initialize",
+    "notifications/initialized",
+    "tools/call",
+  ]);
+});
+
+test("a rejected new grant never starts another login or replays an existing write", async () => {
+  let count = 0;
+  const dependencies = {
+    resolveCredential: async () => null,
+    login: async () => {
+      count++;
+      return { source: "file" };
+    },
+    callTool: async () => {
+      throw { status: 401 };
+    },
+  };
+  await assert.rejects(
+    callToolWithAuthorizationRetry("cluary_list_spaces", {}, dependencies),
+    (err) => err.status === 401,
+  );
+  assert.equal(count, 1);
+  await assert.rejects(
+    callToolWithAuthorizationRetry(
+      "cluary_create_note",
+      {},
+      { ...dependencies, resolveCredential: async () => ({ source: "file" }) },
+    ),
+    (err) => err.code === "WRITE_REAUTH_REQUIRED",
+  );
+  assert.equal(count, 1);
+});
+
+test("edit reads, continuation, unsupported flags and profiles are explicit", () => {
+  const edit = buildToolCall([
+    "read",
+    "--id",
+    "1",
+    "--for-edit",
+    "--cursor",
+    "abc",
+  ]);
+  assert.equal(edit.arguments.includeBlocks, true);
+  assert.equal(edit.arguments.cursor, "abc");
+  for (const args of [
+    ["create", "--markdwon", "abc", "--idempotency-key", "fixture-key"],
+    ["search", "--query", "test", "--mode", "bad"],
+    ["list", "--type", "LINK"],
+    ["list", "--images"],
+  ])
+    assert.throws(() => buildToolCall(args), /INVALID_ARGUMENTS/);
+  const home = (env) => getCredentialPath({ env, configHome: "local" });
+  assert.notEqual(home({}), home({ CLUARY_PROFILE: "codex" }));
+  assert.equal(home({}), home({ CLUARY_PROFILE: "default" }));
+  assert.throws(
+    () => home({ CLUARY_PROFILE: "../invalid" }),
+    /INVALID_PROFILE/,
+  );
+});
+
+test("structured tool errors include guidance but redact signed URLs", async () => {
+  const payload = {
+    result: {
+      isError: true,
+      structuredContent: {
+        code: "NO_WRITABLE_SPACE",
+        message: "https://storage.invalid/path?secret=hidden",
+        resolution: "Review settings",
+      },
+    },
+  };
+  await assert.rejects(parseMcpResponse(jsonResponse(payload)), (error) => {
+    const message = formatCliError(error);
+    assert.match(message, /NO_WRITABLE_SPACE.*Review settings/);
+    assert.doesNotMatch(message, /secret=hidden/);
+    return true;
+  });
 });

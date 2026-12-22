@@ -1,8 +1,14 @@
 # Cluary troubleshooting
 
+## Check a connection
+
+Use `status --verify`. A configured credential alone does not prove connectivity. A verified connection with zero spaces is still valid. Check the selected spaces and permissions before writing. HTTP 403 and 503 do not trigger sign-in. For a temporary failure, retry the same request later with its original idempotency key.
+
+Use `CLUARY_PROFILE` for separate local connections. Use `CLUARY_CLIENT_NAME` to identify the request in Settings and `CLUARY_LOCALE=zh` for Chinese authorization. The default profile uses the Cluary credential directory.
+
 ## Browser did not open
 
-Use the verification URL and short authorization code printed by the client. The request expires after ten minutes.
+Set `CLUARY_NO_BROWSER=1` to skip launching a browser. Use the verification URL and short authorization code printed by the client. The request expires after ten minutes.
 
 ## Authorization was denied or expired
 

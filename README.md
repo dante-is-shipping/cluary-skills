@@ -10,7 +10,9 @@ npx skills add dante-is-shipping/cluary-skills --skill cluary
 
 The `cluary` skill lets supported AI agents search, read, cite, create, and safely update content in a user's private Cluary library. Authentication uses browser authorization; users never need to paste an access token into chat.
 
-The installed Skill includes a small bootstrap that checks the canonical GitHub repository on every activation. It switches to a new runtime only when `main` advances to a different commit SHA and keeps the last successful runtime available offline.
+The installed Skill includes a small bootstrap that checks the canonical GitHub repository every six hours while in use. Run `check --json` to force a check. It switches to a new runtime only when `main` advances to a different commit SHA and keeps the last successful runtime available offline.
+
+Use `status --verify` to check the actual MCP connection without opening a browser. `status` alone checks local configuration. The default credential is shared by agents running as the same OS user. Set `CLUARY_PROFILE` to a distinct lowercase name for each independent connection. `CLUARY_ACCESS_TOKEN` takes precedence over profiles.
 
 ## Upgrading from the previous name
 
