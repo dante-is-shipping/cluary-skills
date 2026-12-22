@@ -2,13 +2,29 @@
 
 import { spawn as nodeSpawn } from "node:child_process";
 import crypto from "node:crypto";
-import { chmod, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  rmdir,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { formatResult, redactSecrets } from "./output.mjs";
 
 const DEFAULT_BASE_URL = "https://cluary.com";
+const CLUARY_ORIGINS = new Set([
+  DEFAULT_BASE_URL,
+  "https://staging.cluary.com",
+]);
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 
 class CluaryCliError extends Error {
@@ -70,6 +86,7 @@ export async function readCredential(options = {}) {
   const credentialPath = getCredentialPath(options);
 
   try {
+    await checkCredentialLocation(credentialPath);
     const value = JSON.parse(await readFile(credentialPath, "utf8"));
     if (!value || typeof value.token !== "string" || !value.token.trim()) {
       return null;
@@ -86,6 +103,23 @@ export async function readCredential(options = {}) {
       return null;
     }
     throw error;
+  }
+}
+
+// Reject links before touching permissions. Never change a linked file or
+// load a token from an unrelated file selected by a stale profile.
+async function checkCredentialLocation(file) {
+  const directory = await lstat(path.dirname(file));
+  const owned = (entry) =>
+    typeof process.getuid !== "function" || entry.uid === process.getuid();
+  if (!directory.isDirectory() || !owned(directory)) {
+    throw new CluaryCliError("UNSAFE_CREDENTIAL_PATH");
+  }
+  const entry = await lstat(file).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (entry && (!entry.isFile() || !owned(entry) || entry.nlink !== 1)) {
+    throw new CluaryCliError("UNSAFE_CREDENTIAL_PATH");
   }
 }
 
@@ -107,16 +141,20 @@ export async function writeCredential({ credential, ...options }) {
   )}\n`;
 
   await mkdir(directory, { recursive: true, mode: 0o700 });
+  await checkCredentialLocation(credentialPath);
   if (options.platform !== "win32" && process.platform !== "win32") {
     await chmod(directory, 0o700);
   }
-  await writeFile(credentialPath, body, {
-    encoding: "utf8",
-    mode: 0o600,
-    flag: options.exclusive ? "wx" : "w",
-  });
-  if (options.platform !== "win32" && process.platform !== "win32") {
-    await chmod(credentialPath, 0o600);
+  if (options.exclusive) {
+    await writeFile(credentialPath, body, { mode: 0o600, flag: "wx" });
+  } else {
+    const temporary = `${credentialPath}.${crypto.randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, body, { mode: 0o600, flag: "wx" });
+      await rename(temporary, credentialPath);
+    } finally {
+      await rm(temporary, { force: true });
+    }
   }
 
   return credentialPath;
@@ -136,7 +174,8 @@ async function migrateCredential(file, previousOrigin, options) {
       origin.protocol !== "https:" ||
       origin.origin !== previousOrigin ||
       !path.isAbsolute(file)
-    ) throw new Error();
+    )
+      throw new Error();
     const info = await lstat(file);
     if (!info.isFile() || info.size > 16_384) throw new Error();
     source = JSON.parse(await readFile(file, "utf8"));
@@ -144,7 +183,8 @@ async function migrateCredential(file, previousOrigin, options) {
       source?.baseUrl !== previousOrigin ||
       typeof source.token !== "string" ||
       !/^kf_mcp_live_[A-Za-z0-9_-]+$/.test(source.token)
-    ) throw new Error();
+    )
+      throw new Error();
   } catch {
     throw new CluaryCliError("MIGRATION_SOURCE_INVALID");
   }
@@ -154,7 +194,8 @@ async function migrateCredential(file, previousOrigin, options) {
     credential: {
       token: source.token,
       baseUrl: DEFAULT_BASE_URL,
-      createdAt: typeof source.createdAt === "string" ? source.createdAt : undefined,
+      createdAt:
+        typeof source.createdAt === "string" ? source.createdAt : undefined,
     },
   });
 }
@@ -177,13 +218,13 @@ export async function resolveCredential(options = {}) {
 
   const fileCredential = await readCredential(options);
   if (!fileCredential) return null;
+  const requested = options.baseUrl || env.CLUARY_BASE_URL;
+  if (requested && normalizeBaseUrl(requested) !== fileCredential.baseUrl)
+    throw new CluaryCliError("CREDENTIAL_ORIGIN_MISMATCH");
 
   return {
     ...fileCredential,
     source: "file",
-    baseUrl: normalizeBaseUrl(
-      options.baseUrl || fileCredential.baseUrl || env.CLUARY_BASE_URL,
-    ),
   };
 }
 
@@ -191,10 +232,7 @@ export function openBrowserUrl(
   url,
   { platform = process.platform, spawn = nodeSpawn } = {},
 ) {
-  const parsed = new URL(url);
-  if (!["http:", "https:"].includes(parsed.protocol)) {
-    throw new CluaryCliError("INVALID_AUTHORIZATION_URL");
-  }
+  const parsed = authorizationUrl(url);
 
   let command;
   let args;
@@ -203,14 +241,21 @@ export function openBrowserUrl(
     command = "open";
     args = [parsed.toString()];
   } else if (platform === "win32") {
-    command = "cmd.exe";
-    args = ["/d", "/s", "/c", "start", "", parsed.toString()];
+    command = "rundll32.exe";
+    args = ["url.dll,FileProtocolHandler", parsed.toString()];
   } else {
     command = "xdg-open";
     args = [parsed.toString()];
   }
 
   const child = spawn(command, args, {
+    env: Object.fromEntries(
+      Object.entries(process.env).filter(([key]) =>
+        /^(PATH|HOME|USER|LANG|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|SYSTEMROOT|USERPROFILE|TEMP|TMP|TMPDIR)$/i.test(
+          key,
+        ),
+      ),
+    ),
     detached: true,
     shell: false,
     stdio: "ignore",
@@ -239,10 +284,16 @@ export async function login(options = {}) {
         platform: options.platform,
         spawn: options.spawn,
       }));
-  const baseUrl = normalizeBaseUrl(options.baseUrl || env.CLUARY_BASE_URL);
+  const saved = await readCredential(credentialOptions(options));
+  const baseUrl = normalizeBaseUrl(
+    options.baseUrl || env.CLUARY_BASE_URL || saved?.baseUrl,
+  );
+  if (saved && saved.baseUrl !== baseUrl)
+    throw new CluaryCliError("CREDENTIAL_ORIGIN_MISMATCH");
 
   const started = await fetchImpl(`${baseUrl}/api/agent-access/device/code`, {
     method: "POST",
+    redirect: "error",
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json",
@@ -272,11 +323,11 @@ export async function login(options = {}) {
     });
   }
 
-  const verificationUrl =
-    authorization.verification_uri_complete || authorization.verification_uri;
-  if (typeof verificationUrl !== "string") {
-    throw new CluaryCliError("DEVICE_AUTH_START_FAILED");
-  }
+  const verificationUrl = authorizationUrl(
+    authorization.verification_uri_complete || authorization.verification_uri,
+    baseUrl,
+    authorization.user_code,
+  ).href;
 
   write(`Open this URL to authorize Cluary: ${verificationUrl}`);
   write(`Authorization code: ${authorization.user_code}`);
@@ -296,6 +347,7 @@ export async function login(options = {}) {
 
     const polled = await fetchImpl(`${baseUrl}/api/agent-access/device/token`, {
       method: "POST",
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
@@ -317,9 +369,7 @@ export async function login(options = {}) {
         createdAt: new Date().toISOString(),
       };
       await writeCredential({ credential, ...credentialOptions(options) });
-      write(
-        "Cluary authorization saved. Returning to the original request.",
-      );
+      write("Cluary authorization saved. Returning to the original request.");
       return { ...credential, source: "file" };
     }
 
@@ -364,6 +414,7 @@ export async function logout(options = {}) {
       `${credential.baseUrl}/api/agent-access/current`,
       {
         method: "DELETE",
+        redirect: "error",
         headers: {
           Authorization: `Bearer ${credential.token}`,
           Accept: "application/json",
@@ -406,6 +457,7 @@ async function mcpRequest(
   async function send(method, params, id) {
     const response = await fetchImpl(url, {
       method: "POST",
+      redirect: "error",
       headers: { ...headers },
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
     }).catch((cause) => {
@@ -428,7 +480,7 @@ async function mcpRequest(
     {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: "cluary-skill", version: "1.1.0" },
+      clientInfo: { name: "cluary-skill", version: "1.2.0" },
     },
     1,
   );
@@ -545,7 +597,7 @@ export async function callToolWithAuthorizationRetry(
 ) {
   const getCredential =
     dependencies.resolveCredential ?? (() => resolveCredential(dependencies));
-  const performLogin = dependencies.login ?? (() => login(dependencies));
+  const performLogin = dependencies.login ?? login;
   const performToolCall =
     dependencies.callTool ??
     ((name, args, credential) =>
@@ -569,9 +621,9 @@ export async function callToolWithAuthorizationRetry(
     return performToolCall(toolName, argumentsValue, credential);
   };
 
-  let credential = await getCredential();
+  const credential = await getCredential();
   if (!credential) {
-    return performCompatibleToolCall(await performLogin());
+    return performCompatibleToolCall(await performLogin(dependencies));
   }
 
   try {
@@ -595,8 +647,149 @@ export async function callToolWithAuthorizationRetry(
   ) {
     throw new CluaryCliError("WRITE_REAUTH_REQUIRED");
   }
-  const refreshedCredential = await performLogin();
+  const refreshedCredential = await performLogin({
+    ...dependencies,
+    baseUrl: credential.baseUrl,
+  });
+  if (
+    normalizeBaseUrl(refreshedCredential.baseUrl) !==
+    normalizeBaseUrl(credential.baseUrl)
+  )
+    throw new CluaryCliError("CREDENTIAL_ORIGIN_MISMATCH");
   return performCompatibleToolCall(refreshedCredential);
+}
+
+// Pin the private bucket, not every tenant on R2. On a storage migration,
+// recompute with: printf %s "$R2_BUCKET_HOSTNAME" | shasum -a 256
+const STORAGE_HOST_HASH =
+  "b22c29ecfcd35d6c5eec3fc0fe8b014ccfc7152068e744d93f21d7eb208180b1";
+
+function isCluaryStorageUrl(url, hostHash = STORAGE_HOST_HASH) {
+  const signatures = url.searchParams.getAll("X-Amz-Signature");
+  return (
+    url.protocol === "https:" &&
+    !url.username &&
+    !url.password &&
+    !url.port &&
+    !url.hash &&
+    url.pathname.length > 1 &&
+    /^cluary\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/.test(url.hostname) &&
+    crypto.createHash("sha256").update(url.hostname).digest("hex") ===
+      hostHash &&
+    signatures.length === 1 &&
+    /^[a-f0-9]{64}$/i.test(signatures[0])
+  );
+}
+
+const previewExtensions = new Map([
+  ["image/png", "png"],
+  ["image/jpeg", "jpg"],
+  ["image/gif", "gif"],
+  ["image/webp", "webp"],
+  ["image/avif", "avif"],
+]);
+
+async function previewAsset(assetId, dependencies) {
+  const asset = await callToolWithAuthorizationRetry(
+    "cluary_get_asset_access_url",
+    { assetId },
+    dependencies,
+  );
+  let directory, filePath;
+  try {
+    const url = new URL(asset.url);
+    const extension = previewExtensions.get(asset.mimeType);
+    if (
+      asset.assetId !== assetId ||
+      !extension ||
+      !Number.isSafeInteger(asset.size) ||
+      asset.size < 1 ||
+      asset.size > 5 * 1024 * 1024 ||
+      !isCluaryStorageUrl(url, dependencies.storageHostHash)
+    )
+      throw new Error();
+
+    const fetchImpl = dependencies.fetch ?? globalThis.fetch;
+    const response = await fetchImpl(url, {
+      method: "GET",
+      credentials: "omit",
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(20_000),
+    });
+    const length = response.headers.get("content-length");
+    const type = response.headers
+      .get("content-type")
+      ?.split(";")[0]
+      .trim()
+      .toLowerCase();
+    if (
+      response.status !== 200 ||
+      response.redirected ||
+      !response.body ||
+      type !== asset.mimeType ||
+      (length !== null && Number(length) !== asset.size)
+    ) {
+      await response.body?.cancel();
+      throw new Error();
+    }
+
+    // A missing or misleading Content-Length must not bypass the byte cap.
+    const bytes = Buffer.alloc(asset.size);
+    let offset = 0;
+    for await (const chunk of response.body) {
+      if (chunk.byteLength > bytes.length - offset) throw new Error();
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    if (offset !== asset.size || detectImageMimeType(bytes) !== asset.mimeType)
+      throw new Error();
+
+    directory = await mkdtemp(
+      path.join(path.resolve(os.tmpdir()), "cluary-image-"),
+    );
+    filePath = path.join(
+      directory,
+      `preview-${crypto.randomUUID()}.${extension}`,
+    );
+    await writeFile(filePath, bytes, { flag: "wx", mode: 0o600 });
+    return { filePath, mimeType: asset.mimeType, sizeBytes: offset };
+  } catch {
+    // Never expose the URL in a network error, raw MCP result or file name.
+    if (filePath) await unlink(filePath).catch(() => {});
+    if (directory) await rmdir(directory).catch(() => {});
+    throw new CluaryCliError("IMAGE_PREVIEW_FAILED");
+  }
+}
+
+async function cleanupPreview(filePath) {
+  const directory = path.dirname(filePath);
+  try {
+    if (
+      path.resolve(filePath) !== filePath ||
+      path.dirname(directory) !== path.resolve(os.tmpdir()) ||
+      !/^cluary-image-[A-Za-z0-9]{6}$/.test(path.basename(directory)) ||
+      !/^preview-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.(png|jpg|gif|webp|avif)$/.test(
+        path.basename(filePath),
+      )
+    )
+      throw new Error();
+    const dir = await lstat(directory);
+    if (!dir.isDirectory()) throw new Error();
+    const file = await lstat(filePath);
+    if (!file.isFile() || file.nlink !== 1) throw new Error();
+    if (
+      process.platform !== "win32" &&
+      [dir, file].some(
+        (item) => item.uid !== process.getuid() || (item.mode & 0o077) !== 0,
+      )
+    )
+      throw new Error();
+    await unlink(filePath);
+    await rmdir(directory);
+  } catch {
+    throw new CluaryCliError("IMAGE_CLEANUP_FAILED");
+  }
 }
 
 export async function uploadImageFile(input, dependencies = {}) {
@@ -658,17 +851,22 @@ export async function uploadImageFile(input, dependencies = {}) {
   } catch {
     throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
-  if (!["http:", "https:"].includes(uploadUrl.protocol)) {
+  if (!isCluaryStorageUrl(uploadUrl, dependencies.storageHostHash)) {
     throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
 
   const fetchImpl = dependencies.fetch ?? globalThis.fetch;
   const uploaded = await fetchImpl(uploadUrl, {
     method: "PUT",
+    redirect: "error",
+    credentials: "omit",
+    signal: AbortSignal.timeout(30_000),
     headers: normalizeUploadHeaders(prepared.requiredHeaders, mimeType),
     body: bytes,
+  }).catch(() => {
+    throw new CluaryCliError("IMAGE_UPLOAD_FAILED");
   });
-  if (!uploaded.ok) {
+  if (!uploaded.ok || uploaded.redirected) {
     throw new CluaryCliError("IMAGE_UPLOAD_FAILED", {
       status: uploaded.status,
     });
@@ -816,15 +1014,6 @@ export function buildToolCall(argv) {
     };
   }
 
-  if (command === "asset-url") {
-    return {
-      toolName: "cluary_get_asset_access_url",
-      arguments: {
-        assetId: requiredFlag(flags, "id"),
-      },
-    };
-  }
-
   throw new CluaryCliError("UNKNOWN_COMMAND");
 }
 
@@ -841,7 +1030,9 @@ export async function main(argv, dependencies = {}) {
   if (command === "auth" && subcommand === "migrate") {
     if (argv.length !== 4) throw new CluaryCliError("MIGRATION_SOURCE_INVALID");
     await migrateCredential(argv[2], argv[3], dependencies);
-    write(`Copied the credential locally for ${DEFAULT_BASE_URL}. No connection was attempted.`);
+    write(
+      `Copied the credential locally for ${DEFAULT_BASE_URL}. No connection was attempted.`,
+    );
     return;
   }
   if (command === "auth" && argv.length !== 2)
@@ -897,7 +1088,22 @@ export async function main(argv, dependencies = {}) {
             : (error.code ?? "VERIFICATION_FAILED");
       }
     }
-    write(JSON.stringify(status, null, 2));
+    write(formatResult(status));
+    return;
+  }
+  if (command === "asset-image") {
+    const flags = commandFlags(command, argv.slice(1));
+    const result = await previewAsset(
+      requiredTextFlag(flags, "id"),
+      dependencies,
+    );
+    write(JSON.stringify(result, null, 2));
+    return;
+  }
+  if (command === "asset-cleanup") {
+    const flags = commandFlags(command, argv.slice(1));
+    await cleanupPreview(requiredFlag(flags, "file"));
+    write(JSON.stringify({ removed: true }));
     return;
   }
   if (command === "upload-image") {
@@ -910,7 +1116,7 @@ export async function main(argv, dependencies = {}) {
       },
       dependencies,
     );
-    write(JSON.stringify(result, null, 2));
+    write(formatResult(result));
     return;
   }
 
@@ -920,14 +1126,25 @@ export async function main(argv, dependencies = {}) {
     tool.arguments,
     dependencies,
   );
-  write(JSON.stringify(result, null, 2));
+  write(formatResult(result, { remote: true }));
 }
 
 export function formatCliError(error) {
   const messages = {
     EEXIST: "An existing Cluary credential was left unchanged.",
-    MIGRATION_OVERRIDE: "Unset CLUARY_ACCESS_TOKEN and CLUARY_BASE_URL before migrating.",
-    MIGRATION_SOURCE_INVALID: "Check the previous credential file and its HTTPS origin, or use auth login.",
+    UNSAFE_CREDENTIAL_PATH:
+      "Cluary requires an owned, regular credential file in a private directory.",
+    INVALID_BASE_URL: "Use the HTTPS origin for Cluary production or staging.",
+    INVALID_AUTHORIZATION_URL:
+      "Cluary returned an unexpected authorization link. Login stopped.",
+    CREDENTIAL_ORIGIN_MISMATCH:
+      "Choose the Cluary profile for the configured origin.",
+    IMAGE_UPLOAD_FAILED:
+      "Image upload failed. Reuse the same key only for an identical retry.",
+    MIGRATION_OVERRIDE:
+      "Unset CLUARY_ACCESS_TOKEN and CLUARY_BASE_URL before migrating.",
+    MIGRATION_SOURCE_INVALID:
+      "Check the previous credential file and its HTTPS origin, or use auth login.",
     WRITE_REAUTH_REQUIRED:
       "Sign in again and verify the destination before retrying this write.",
     INVALID_PROFILE:
@@ -955,6 +1172,10 @@ export function formatCliError(error) {
       "CLUARY_ACCESS_TOKEN is invalid. Remove or replace it; browser authorization is disabled while it is set.",
     LOGOUT_INCOMPLETE:
       "LOGOUT_INCOMPLETE: remote revocation failed, so the local credential was kept.",
+    IMAGE_PREVIEW_FAILED:
+      "Could not safely load this Cluary image. Open the note in Cluary instead.",
+    IMAGE_CLEANUP_FAILED:
+      "Could not remove the preview. Check the exact filePath from asset-image.",
     UNKNOWN_COMMAND: "Unknown Cluary command. Run with --help.",
   };
   if (
@@ -985,11 +1206,37 @@ function credentialOptions(options) {
 function normalizeBaseUrl(value) {
   const raw =
     typeof value === "string" && value.trim() ? value.trim() : DEFAULT_BASE_URL;
-  const parsed = new URL(raw);
-  if (!["http:", "https:"].includes(parsed.protocol)) {
+  const origin = raw.replace(/\/$/, "");
+  if (!CLUARY_ORIGINS.has(origin)) {
     throw new CluaryCliError("INVALID_BASE_URL");
   }
-  return parsed.toString().replace(/\/+$/, "");
+  return origin;
+}
+
+function authorizationUrl(value, origin, code) {
+  try {
+    const parsed = new URL(value);
+    const urlCode = parsed.searchParams.get("code");
+    if (
+      !CLUARY_ORIGINS.has(parsed.origin) ||
+      (origin && parsed.origin !== origin) ||
+      parsed.username ||
+      parsed.password ||
+      parsed.hash ||
+      !/^\/(?:en|zh)\/agent-access\/authorize$/.test(parsed.pathname) ||
+      (code !== undefined &&
+        !/^KF-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/.test(code)) ||
+      (parsed.search &&
+        (!/^\?code=KF-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/.test(
+          parsed.search,
+        ) ||
+          (code !== undefined && urlCode !== code)))
+    )
+      throw new Error();
+    return parsed;
+  } catch {
+    throw new CluaryCliError("INVALID_AUTHORIZATION_URL");
+  }
 }
 
 async function readJsonResponse(response) {
@@ -1071,10 +1318,14 @@ function normalizeUploadHeaders(value, mimeType) {
     throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
   const entries = Object.entries(value);
-  if (entries.some(([, item]) => typeof item !== "string")) {
+  if (
+    entries.length !== 1 ||
+    entries[0][0].toLowerCase() !== "content-type" ||
+    entries[0][1] !== mimeType
+  ) {
     throw new CluaryCliError("INVALID_MCP_RESPONSE");
   }
-  return Object.fromEntries(entries);
+  return { "Content-Type": mimeType };
 }
 
 function delay(milliseconds) {
@@ -1095,7 +1346,8 @@ const commandOptions = new Map(
     "upload-image": "file purpose idempotency-key",
     "create-image-note":
       "upload-id title description-markdown space source-url idempotency-key",
-    "asset-url": "id",
+    "asset-image": "id",
+    "asset-cleanup": "file",
   }),
 );
 
@@ -1106,7 +1358,7 @@ function commandFlags(command, args) {
   for (const key of flags.keys()) {
     if (!options.split(" ").includes(key))
       throw new CluaryCliError("INVALID_ARGUMENTS", {
-        details: `Unsupported option --${key} for ${command}.`,
+        details: `Unsupported option for ${command}.`,
       });
   }
   if (
@@ -1306,10 +1558,10 @@ function compactObject(value) {
 
 function sanitizeMcpErrorDetails(value) {
   if (typeof value !== "string") return undefined;
-  const normalized = value
-    .replace(/\x1B\[[0-?]*[ -\/]*[@-~]/g, "")
+  const normalized = redactSecrets(
+    value.replace(/\x1B\[[0-?]*[ -\/]*[@-~]/g, ""),
+  )
     .replace(/https?:\/\/[^\s"'<>]+\?[^\s"'<>]+/gi, "[redacted-url]")
-    .replace(/kf_mcp_live_[A-Za-z0-9_-]+/g, "[redacted-token]")
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ")
     .trim();
   if (!normalized) return undefined;
@@ -1333,15 +1585,16 @@ function usage() {
     "  create --title <text> [--space <id>] [--body <text> | --markdown <text> | --markdown-file <path> | --blocks-json <json>] --idempotency-key <key>",
     "  create-image-note --upload-id <uploadId> [--title <text>] [--description-markdown <text>] [--space <id>] --idempotency-key <key>",
     "  update --id <noteId> --base-revision <number> --operations-json <json> --idempotency-key <key>",
-    "  asset-url --id <assetId>",
+    "  asset-image --id <assetId>",
+    "  asset-cleanup --file <filePath>",
   ].join("\n");
 }
 
-const executedPath = process.argv[1]
-  ? pathToFileURL(path.resolve(process.argv[1])).href
-  : "";
-
-if (executedPath && import.meta.url === executedPath) {
+if (
+  import.meta.main ??
+  (process.argv[1] &&
+    realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
+) {
   main(process.argv.slice(2)).catch((error) => {
     process.stderr.write(`${formatCliError(error)}\n`);
     process.exitCode = 1;

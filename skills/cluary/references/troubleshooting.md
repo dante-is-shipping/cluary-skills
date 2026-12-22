@@ -48,12 +48,11 @@ When a write conflict includes `requiresUserConfirmation: true`, never retry aut
 
 Do not print credentials or signed asset URLs while troubleshooting.
 
-For Skill update failures, run the installed bootstrap with `status --json`.
-`GIT_UPDATE_FAILED` means the canonical GitHub repository was temporarily
-unavailable or its runtime tree was invalid. Continue using the compatible
-cached runtime and do not expose the underlying Git command output. Use
-`rollback --json` for a bad GitHub revision; the previous commit remains active
-until `main` advances to a different SHA.
+The Skill uses the installed package only. When a user asks about upgrades, explain how to update the entire package through their skill manager. Old cached revisions and rollback commands are no longer used.
+
+If `asset-image` cannot validate storage, type or size, report that the preview is unavailable. Never request a direct storage URL as a fallback. If cleanup fails, report the incomplete cleanup without revealing a private path or attempting a broader deletion.
+
+Keep the same Cluary profile and origin throughout a request. A managed token takes precedence over file credentials. Use a separate profile for staging. The client rejects other origins and redirects.
 
 If the direct PUT reports `IMAGE_UPLOAD_FAILED`, repeat `upload-image` with the
 same idempotency key only when the file and purpose are unchanged. The client
